@@ -5,3 +5,7 @@ openpyxl
 fpdf2
 requests
 google-genai
+python-docx
+pdfplumber
+beautifulsoup4
+lxml
