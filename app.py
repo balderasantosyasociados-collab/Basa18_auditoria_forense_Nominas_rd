@@ -1,48 +1,52 @@
 import streamlit as st
-from ai_self_healer import ejecutar_autocuracion
-
-st.set_page_config(
-    page_title="BASA18 - Auditoría Forense de Nóminas RD",
-    layout="wide",
-)
-
-def iniciar_sistema():
-    # Importaciones críticas protegidas dentro del flujo principal
-    from fpdf import FPDF
-    import pandas as pd
-
-    # ==========================================================
-    # AQUÍ VA TODO EL CÓDIGO ACTUAL DE TU APLICACIÓN BASA18
-    # ==========================================================
-    st.title("BASA18 - Sistema de Auditoría Forense de Nóminas RD")
-    st.success("Sistema operando al 100/100 con Agente de Autocuración IA activo.")
-
-if __name__ == "__main__":
-    try:
-        iniciar_sistema()
-    except Exception as error_critico:
-        ejecutar_autocuracion(error_critico, contexto_modulo="app.py")
-        
-import pandas as pd
+import sys
+import subprocess
+import importlib
+import traceback
 import hashlib
 import datetime
 import requests
 import io
-from fpdf import FPDF
 
-# Configuración de página responsiva (Celular y PC)
+# Configuración de página responsiva (debe ser siempre la primera llamada de Streamlit)
 st.set_page_config(
-    page_title="Auditoría Forense Nómina RD",
+    page_title="BASA18 - Auditoría Forense de Nóminas RD",
     page_icon="⚖️",
     layout="wide",
     initial_sidebar_state="collapsed"
 )
 
-# Estilos CSS para mejorar visualización en móviles
+# --- ESCUDO AUTÓNOMO DE DEPENDENCIAS Y AUTOCURACIÓN ---
+def asegurar_dependencias():
+    paquetes = {
+        "fpdf": "fpdf2",
+        "pandas": "pandas",
+        "openpyxl": "openpyxl",
+    }
+    for modulo, paquete_pip in paquetes.items():
+        try:
+            importlib.import_module(modulo)
+        except ImportError:
+            subprocess.check_call([sys.executable, "-m", "pip", "install", paquete_pip])
+
+asegurar_dependencias()
+
+import pandas as pd
+from fpdf import FPDF
+
+# Estilos CSS limpios (fondo claro y texto negro de alto contraste)
 st.markdown("""
     <style>
-    .stAlert {border-radius: 10px;}
-    .metric-card {background-color: #f0f2f6; padding: 15px; border-radius: 10px; border-left: 5px solid #003876;}
+    .stApp { background-color: #F8FAFC; color: #000000; }
+    .stAlert { border-radius: 10px; }
+    .metric-card {
+        background-color: #FFFFFF;
+        color: #000000;
+        padding: 15px;
+        border-radius: 10px;
+        border-left: 5px solid #003876;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -80,28 +84,28 @@ BIBLIOTECA_LEGAL = {
     }
 }
 
-# --- FUNCIONES DE TRAZABILIDAD Y FORENSE ---
+# --- FUNCIONES DE TRAZABILIDAD, IA Y FORENSE ---
 def generar_hash_archivo(contenido_bytes):
     return hashlib.sha256(contenido_bytes).hexdigest()
 
-def consultar_ia_gratuita(prompt_texto):
-    """Usa Pollinations AI (100% libre, sin API Key) para análisis forense enriquecido."""
+def consultar_ia_gratuita(prompt_texto, rol_sistema="Eres un Auditor Forense experto en leyes de República Dominicana."):
+    """Usa Pollinations AI (100% libre, sin API Key) para análisis forense y autocuración."""
     try:
-        url = "https://pollinations.ai"
+        url = "https://text.pollinations.ai/"
         payload = {
             "messages": [
-                {"role": "system", "content": "Eres un Auditor Forense experto en leyes de República Dominicana (Ley 41-08, Dec. 523-09, Ley 10-07, Dec. 491-07, Código de Trabajo, TSS, DGII). Redacta de forma técnica, concisa y objetiva."},
+                {"role": "system", "content": rol_sistema},
                 {"role": "user", "content": prompt_texto}
             ],
             "model": "openai",
             "seed": 42
         }
         resp = requests.post(url, json=payload, timeout=20)
-        if resp.status_code == 200:
-            return resp.text
-        return "Nota: Servicio de IA libre temporalmente ocupado. Se aplicó el dictamen normativo estándar."
+        if resp.status_code == 200 and resp.text.strip():
+            return resp.text.strip()
+        return "Servicio de IA libre temporalmente ocupado. Se aplicó el protocolo estándar."
     except Exception:
-        return "Nota: Modo offline activo. Se aplicó el dictamen normativo estándar de la biblioteca."
+        return "Modo de contingencia activo. Se aplicó el dictamen normativo estándar."
 
 def generar_datos_prueba():
     data = [
@@ -113,11 +117,9 @@ def generar_datos_prueba():
 
 def ejecutar_auditoria(df, regimen):
     hallazgos = []
-    # Detectar cuentas duplicadas
     cuentas_dup = df[df.duplicated('cuenta_banco', keep=False)]['cuenta_banco'].unique()
 
     for idx, row in df.iterrows():
-        # Regla 1: Empleado Fantasma (Sin marcaje biométrico)
         if row.get('dias_marcados', 1) == 0 and row['salario_bruto'] > 0:
             hallazgos.append({
                 "id": f"HF-{idx+1:03d}-A",
@@ -127,7 +129,6 @@ def ejecutar_auditoria(df, regimen):
                 "condicion": f"Se verificó el pago de RD$ {row['salario_bruto']:,.2f} al servidor {row['nombre']} (Cédula {row['cedula']}), quien registra 0 días de asistencia biométrica en el período auditado.",
                 "riesgo": "CRÍTICO"
             })
-        # Regla 2: Doble asignación (Solo sector público)
         if regimen == "Sector Público (Ley 41-08)" and row.get('instituciones', 1) > 1:
             hallazgos.append({
                 "id": f"HF-{idx+1:03d}-B",
@@ -137,7 +138,6 @@ def ejecutar_auditoria(df, regimen):
                 "condicion": f"La cédula {row['cedula']} ({row['nombre']}) figura percibiendo remuneraciones simultáneas en {row['instituciones']} entidades del Estado por RD$ {row['salario_bruto']:,.2f}.",
                 "riesgo": "ALTO"
             })
-        # Regla 3: Cuenta bancaria compartida
         if row['cuenta_banco'] in cuentas_dup:
             hallazgos.append({
                 "id": f"HF-{idx+1:03d}-C",
@@ -147,7 +147,6 @@ def ejecutar_auditoria(df, regimen):
                 "condicion": f"La cuenta bancaria No. {row['cuenta_banco']} recibe pagos de múltiples empleados distintos, incluyendo RD$ {row['salario_bruto']:,.2f} a nombre de {row['nombre']}.",
                 "riesgo": "CRÍTICO"
             })
-        # Regla 4: Horas extras excesivas (>30% salario sin justificación)
         if row.get('horas_extras', 0) > (row['salario_bruto'] * 0.30):
             hallazgos.append({
                 "id": f"HF-{idx+1:03d}-D",
@@ -157,7 +156,6 @@ def ejecutar_auditoria(df, regimen):
                 "condicion": f"Se pagaron RD$ {row['horas_extras']:,.2f} por horas extraordinarias a {row['nombre']}, superando el 30% de su salario ordinario (RD$ {row['salario_bruto']:,.2f}) sin soporte de novedad en expediente.",
                 "riesgo": "MEDIO"
             })
-        # Regla 5: Evasión TSS / ISR
         if row.get('tss_reportado', row['salario_bruto']) < row['salario_bruto']:
             dif = row['salario_bruto'] - row['tss_reportado']
             hallazgos.append({
@@ -194,5 +192,68 @@ def exportar_pdf(hallazgos, auditor, entidad, regimen, hash_doc, timestamp):
         pdf.ln(4)
     return bytes(pdf.output())
 
-# --- INTERFAZ DE USUARIO ---
-st.title("⚖️ Sistema de Auditoría Forense de Nóminas (RD)")
+def renderizar_aplicacion():
+    st.title("⚖️ Sistema de Auditoría Forense de Nóminas (RD)")
+    st.caption("Baldera Santos y Asociados, SRL (BASA) | Motor Forense con IA Gratuita y Autocuración Activa")
+
+    with st.sidebar:
+        st.header("Parámetros de Auditoría")
+        entidad = st.text_input("Entidad Auditada", value="Institución Pública / Empresa RD")
+        auditor = st.text_input("Auditor Responsable", value="Lic. Pedro Baldera, CPA")
+        regimen = st.selectbox("Régimen Legal", ["Sector Público (Ley 41-08)", "Sector Privado (Código de Trabajo)"])
+
+    archivo = st.file_uploader("Cargar Nómina (CSV o Excel)", type=["csv", "xlsx"])
+    if archivo is not None:
+        raw_bytes = archivo.getvalue()
+        hash_doc = generar_hash_archivo(raw_bytes)
+        df = pd.read_csv(archivo) if archivo.name.endswith(".csv") else pd.read_excel(archivo)
+    else:
+        st.info("Usando dataset forense de demostración. Puedes subir tu archivo CSV o XLSX arriba.")
+        df = generar_datos_prueba()
+        hash_doc = generar_hash_archivo(df.to_csv(index=False).encode("utf-8"))
+
+    st.dataframe(df, use_container_width=True)
+
+    if st.button("Ejecutar Auditoría Forense", type="primary"):
+        hallazgos = ejecutar_auditoria(df, regimen)
+        timestamp = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Registros Analizados", len(df))
+        col2.metric("Hallazgos Detectados", len(hallazgos))
+        col3.metric("Monto Total Observado", f"RD$ {sum(h['monto'] for h in hallazgos):,.2f}")
+
+        for h in hallazgos:
+            norma = BIBLIOTECA_LEGAL[h["regla"]]
+            with st.expander(f"[{h['id']}] {norma['titulo']} — Riesgo: {h['riesgo']}", expanded=True):
+                st.write(f"**Empleado:** {h['empleado']}")
+                st.write(f"**Condición:** {h['condicion']}")
+                st.write(f"**Criterio Legal:** {norma['criterio']}")
+                st.write(f"**Causa:** {norma['causa']}")
+                st.write(f"**Responsabilidad:** {norma['responsabilidad']}")
+
+        if hallazgos:
+            pdf_bytes = exportar_pdf(hallazgos, auditor, entidad, regimen, hash_doc, timestamp)
+            st.download_button(
+                label="Descargar Informe Forense en PDF",
+                data=pdf_bytes,
+                file_name="Informe_Auditoria_Forense_Nomina_RD.pdf",
+                mime="application/pdf"
+            )
+
+# --- PUNTO DE ENTRADA CON AUTOCURACIÓN EN TIEMPO REAL ---
+if __name__ == "__main__":
+    try:
+        renderizar_aplicacion()
+    except Exception as e:
+        traza = traceback.format_exc()
+        st.error("Incidencia detectada en tiempo de ejecución. Activando Agente IA de Autocuración...")
+        diagnostico = consultar_ia_gratuita(
+            f"Analiza este error en Python/Streamlit y entrega causa raíz y solución exacta:\n{traza}",
+            rol_sistema="Eres un Ingeniero SRE experto en Python y Streamlit."
+        )
+        st.write("**Diagnóstico y Solución Autónoma (IA):**")
+        st.info(diagnostico)
+        if st.button("Limpiar Caché y Reiniciar Sistema"):
+            st.cache_data.clear()
+            st.rerun()
