@@ -12,7 +12,7 @@ import os
 import re
 import json
 import pandas as pd
-from urllib.parse import urljoin
+from urllib.parse import urljoin, quote_plus
 from html.parser import HTMLParser
 
 st.set_page_config(
@@ -22,7 +22,7 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# --- ESCUDO AUTÓNOMO DE DEPENDENCIAS (SE EJECUTA ANTES DE IMPORTAR LIBRERÍAS EXTERNAS) ---
+# --- ESCUDO AUTÓNOMO DE DEPENDENCIAS ---
 def instalar_silencioso(paquete_pip: str):
     try:
         subprocess.run(
@@ -202,8 +202,19 @@ COLUMNAS_REQUERIDAS = [
 def generar_hash_archivo(contenido_bytes: bytes) -> str:
     return hashlib.sha256(contenido_bytes).hexdigest()
 
+def crear_dataframe_vacio_produccion() -> pd.DataFrame:
+    """En PRODUCCIÓN nunca se cargan datos ficticios ni ejemplos para evitar riesgos forenses."""
+    return pd.DataFrame(columns=COLUMNAS_REQUERIDAS)
+
+def generar_datos_prueba_demo() -> pd.DataFrame:
+    """Exclusivo para el entorno aislado DEMO / PRUEBA Y ENSAYO."""
+    return pd.DataFrame([
+        {"cedula": "001-0123456-7", "nombre": "Juan Pérez (DEMO)", "cargo": "Analista", "salario_bruto": 65000, "horas_extras": 15000, "dias_marcados": 22, "cuenta_banco": "100200300", "instituciones": 1, "tss_reportado": 65000, "isr_retenido": 4450},
+        {"cedula": "001-9876543-2", "nombre": "María Gómez (DEMO)", "cargo": "Asesor", "salario_bruto": 95000, "horas_extras": 0, "dias_marcados": 0, "cuenta_banco": "100200301", "instituciones": 1, "tss_reportado": 95000, "isr_retenido": 10800},
+        {"cedula": "001-5555555-5", "nombre": "Carlos Ruiz (DEMO)", "cargo": "Auxiliar", "salario_bruto": 35000, "horas_extras": 32000, "dias_marcados": 20, "cuenta_banco": "100200300", "instituciones": 2, "tss_reportado": 15000, "isr_retenido": 0},
+    ])
+
 def registrar_evento_aprendizaje_global(rutas: dict, entidad: str, modulo: str, detalle: str, metricas: dict | None = None):
-    """Registra continuamente cada análisis y carga de datos para autoactualización del sistema."""
     ruta_apr = os.path.join(os.path.dirname(rutas["auditorias"]), "mejora_continua_ia.json")
     evento = {
         "fecha": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -213,7 +224,6 @@ def registrar_evento_aprendizaje_global(rutas: dict, entidad: str, modulo: str, 
     }
     if metricas:
         evento.update(metricas)
-
     if EXPEDIENTES_MAP_OK:
         registrar_aprendizaje_continuo(ruta_apr, evento)
     else:
@@ -292,10 +302,22 @@ def extraer_desde_pdf(archivo_bytes: bytes) -> pd.DataFrame:
         raise ValueError("No se detectaron tablas estructuradas en el PDF.")
     return normalizar_dataframe_nomina(pd.DataFrame(filas[1:], columns=filas[0]))
 
-def extraer_desde_portal_web(url: str) -> pd.DataFrame:
+def extraer_pares_enlaces_html(html_texto: str) -> list:
+    pares_crudos = []
+    if BS4_DISPONIBLE:
+        soup = BeautifulSoup(html_texto, "html.parser")
+        for a in soup.find_all("a", href=True):
+            pares_crudos.append((" ".join(a.get_text().split()), a["href"].strip()))
+    else:
+        parser_nativo = _ExtractorEnlacesNativo()
+        parser_nativo.feed(html_texto)
+        pares_crudos = parser_nativo.enlaces
+    return pares_crudos
+
+def extraer_desde_portal_web(url: str, modo_entorno: str = "PRODUCCIÓN") -> pd.DataFrame:
     """
-    Lee al 100% portales institucionales o el Portal Único (transparencia.gob.do).
-    Incluye extracción HTML con BeautifulSoup y respaldo nativo HTMLParser.
+    Lee portales institucionales o Portal Único (transparencia.gob.do).
+    En PRODUCCIÓN jamás devuelve datos ficticios si el portal no arroja registros reales.
     """
     headers_web = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36",
@@ -322,7 +344,6 @@ def extraer_desde_portal_web(url: str) -> pd.DataFrame:
     if u.endswith(".docx") or "wordprocessingml" in ct_l:
         return extraer_desde_word(contenido)
 
-    # Intento 1: Tablas HTML directas en la página
     try:
         tablas = pd.read_html(io.BytesIO(contenido))
         if tablas:
@@ -330,17 +351,8 @@ def extraer_desde_portal_web(url: str) -> pd.DataFrame:
     except Exception:
         pass
 
-    # Intento 2: Rastreo profundo de enlaces descargables (.xlsx, .csv, .pdf) dentro del portal
     html_texto = contenido.decode("utf-8", errors="ignore")
-    pares_crudos = []
-    if BS4_DISPONIBLE:
-        soup = BeautifulSoup(html_texto, "html.parser")
-        for a in soup.find_all("a", href=True):
-            pares_crudos.append((" ".join(a.get_text().split()), a["href"].strip()))
-    else:
-        parser_nativo = _ExtractorEnlacesNativo()
-        parser_nativo.feed(html_texto)
-        pares_crudos = parser_nativo.enlaces
+    pares_crudos = extraer_pares_enlaces_html(html_texto)
 
     enlaces_candidatos = []
     for texto_raw, href_raw in pares_crudos:
@@ -357,7 +369,7 @@ def extraer_desde_portal_web(url: str) -> pd.DataFrame:
             try:
                 r_sub = requests.get(link_doc, headers=headers_web, timeout=20)
                 if r_sub.status_code == 200:
-                    st.info(f"Recurso extraído automáticamente desde enlace interno: **{titulo_link}**")
+                    st.info(f"Recurso real extraído desde enlace interno: **{titulo_link}**")
                     if link_doc.lower().endswith(".csv"):
                         return normalizar_dataframe_nomina(pd.read_csv(io.BytesIO(r_sub.content)))
                     elif link_doc.lower().endswith((".xlsx", ".xls")):
@@ -367,7 +379,6 @@ def extraer_desde_portal_web(url: str) -> pd.DataFrame:
             except Exception:
                 continue
 
-    # Intento 3: Estructurar el mapa de enlaces/publicaciones detectadas en el portal para cruce directo
     registros_portal = []
     for idx, (titulo_l, href_l) in enumerate(enlaces_candidatos[:30], start=1):
         registros_portal.append({
@@ -383,19 +394,147 @@ def extraer_desde_portal_web(url: str) -> pd.DataFrame:
             "isr_retenido": 0.0,
         })
     if registros_portal:
-        st.warning("El portal publicó índices de documentos sin tabla numérica directa; se cargaron los enlaces verificados para cruce.")
+        st.warning("El portal publicó índices de documentos sin tabla numérica directa; se cargaron los enlaces reales verificados.")
         return normalizar_dataframe_nomina(pd.DataFrame(registros_portal))
 
-    return generar_datos_prueba()
+    if modo_entorno == "PRODUCCIÓN":
+        st.error("No se detectaron tablas descargables directas en esta URL. En PRODUCCIÓN no se cargan datos simulados; cargue el archivo oficial (Excel/CSV/PDF) o especifique el enlace directo al documento.")
+        return crear_dataframe_vacio_produccion()
 
-def generar_datos_prueba() -> pd.DataFrame:
-    return pd.DataFrame([
-        {"cedula": "001-0123456-7", "nombre": "Juan Pérez", "cargo": "Analista", "salario_bruto": 65000, "horas_extras": 15000, "dias_marcados": 22, "cuenta_banco": "100200300", "instituciones": 1, "tss_reportado": 65000, "isr_retenido": 4450},
-        {"cedula": "001-9876543-2", "nombre": "María Gómez", "cargo": "Asesor", "salario_bruto": 95000, "horas_extras": 0, "dias_marcados": 0, "cuenta_banco": "100200301", "instituciones": 1, "tss_reportado": 95000, "isr_retenido": 10800},
-        {"cedula": "001-5555555-5", "nombre": "Carlos Ruiz", "cargo": "Auxiliar", "salario_bruto": 35000, "horas_extras": 32000, "dias_marcados": 20, "cuenta_banco": "100200300", "instituciones": 2, "tss_reportado": 15000, "isr_retenido": 0},
-    ])
+    return generar_datos_prueba_demo()
+
+def buscar_informes_publicados_ccrd_cgr(entidad: str) -> list:
+    """
+    Rastrea informes de auditoría publicados en Cámara de Cuentas (camaradecuentas.gob.do)
+    y Contraloría General de la República (contraloria.gob.do) para la entidad seleccionada.
+    """
+    resultados = []
+    nombre_limpio = entidad.split("(")[0].strip()
+    palabras_clave = [p.lower() for p in nombre_limpio.split() if len(p) > 3]
+
+    fuentes_oficiales = [
+        ("Cámara de Cuentas RD (CCRD)", f"https://www.camaradecuentas.gob.do/?s={quote_plus(nombre_limpio)}", "https://www.camaradecuentas.gob.do/index.php/transparencia/auditorias"),
+        ("Contraloría General RD (CGR)", f"https://www.contraloria.gob.do/index.php/transparencia?searchword={quote_plus(nombre_limpio)}", "https://www.contraloria.gob.do/index.php/transparencia"),
+    ]
+
+    headers_web = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36"}
+    for organo, url_busq, url_base in fuentes_oficiales:
+        try:
+            resp = requests.get(url_busq, headers=headers_web, timeout=12)
+            if resp.status_code == 200:
+                enlaces = extraer_pares_enlaces_html(resp.text)
+                for txt, href in enlaces:
+                    txt_l = txt.lower()
+                    if any(pk in txt_l for pk in palabras_clave) and any(k in txt_l or href.lower().endswith(".pdf") for k in ["informe", "auditoria", "auditoría", "examen", "especial", "control", "pdf"]):
+                        url_abs = urljoin(url_base, href)
+                        resultados.append({
+                            "organo_rector": organo,
+                            "titulo_informe": txt[:140] or "Informe Oficial Publicado",
+                            "url_documento": url_abs,
+                            "entidad_coincidente": entidad,
+                        })
+        except Exception:
+            continue
+
+    # Deduplicar por URL
+    vistos = set()
+    unicos = []
+    for r in resultados:
+        if r["url_documento"] not in vistos:
+            vistos.add(r["url_documento"])
+            unicos.append(r)
+    return unicos[:15]
+
+def extraer_hallazgos_desde_informe_pdf(archivo_bytes: bytes, fuente_nombre: str, entidad: str) -> list:
+    """Extrae hallazgos y recomendaciones de informes PDF de CCRD o CGR para incorporarlos al banco histórico."""
+    if not PDFPLUMBER_DISPONIBLE:
+        return []
+    texto_total = []
+    with pdfplumber.open(io.BytesIO(archivo_bytes)) as pdf:
+        for pag in pdf.pages[:35]:
+            t = pag.extract_text()
+            if t:
+                texto_total.append(t)
+    cuerpo = "\n".join(texto_total)
+    bloques = re.split(r"(?i)(?:hallazgo\s*(?:no\.?|número|#)?\s*\d+|observaci[óo]n\s*(?:no\.?|#)?\s*\d+)", cuerpo)
+    hallazgos_extraidos = []
+    for idx, b in enumerate(bloques[1:20], start=1):
+        limpio = " ".join(b.split())
+        if len(limpio) < 40:
+            continue
+        montos = re.findall(r"RD\$\s*[\d,]+(?:\.\d{2})?", limpio)
+        monto_val = 0.0
+        if montos:
+            try:
+                monto_val = float(montos[0].replace("RD$", "").replace(",", "").strip())
+            except Exception:
+                monto_val = 0.0
+        hallazgos_extraidos.append({
+            "id": f"CCRD-CGR-{idx:02d}",
+            "titulo": limpio[:95] + "...",
+            "empleado": "Institucional / Área Auditada",
+            "monto": monto_val,
+            "riesgo": "ALTO",
+            "condicion": limpio[:450],
+            "criterio": "Informe Oficial CCRD / CGR — Ley 10-04 / Ley 10-07 / NOBACI",
+            "causa": "Deficiencia de control interno previo o concurrente según informe publicado.",
+            "responsabilidad": "Recomendación formal emitida por el Órgano de Control (CCRD/CGR).",
+            "ubicacion_evidencia": f"Informe Publicado: {fuente_nombre}",
+            "entidad_origen": entidad,
+            "estado_seguimiento": "Pendiente de Revalidación",
+            "pasos_cierre": [],
+        })
+    return hallazgos_extraidos
+
+def revalidar_hallazgo_previo_autonomo(hallazgo_previo: dict, df_nomina_actual: pd.DataFrame, hallazgos_actuales: list) -> dict:
+    """
+    Revalida digital y autónomamente un hallazgo previo frente a la evidencia actual (Viejo vs Actual).
+    """
+    titulo_p = str(hallazgo_previo.get("titulo", "")).lower()
+    emp_p = str(hallazgo_previo.get("empleado", "")).lower()
+    monto_viejo = float(hallazgo_previo.get("monto", 0.0))
+
+    coincidencias_actuales = [
+        h for h in hallazgos_actuales
+        if (emp_p and emp_p != "n/a" and emp_p in str(h.get("empleado", "")).lower())
+        or any(pal in str(h.get("titulo", "")).lower() for pal in titulo_p.split() if len(pal) > 5)
+    ]
+
+    if coincidencias_actuales:
+        monto_nuevo = sum(float(x.get("monto", 0.0)) for x in coincidencias_actuales)
+        variacion = monto_nuevo - monto_viejo
+        if monto_nuevo > monto_viejo:
+            dictamen = "REINCIDENTE / AGRAVADO (Persiste y aumentó el efecto económico)"
+        else:
+            dictamen = "REINCIDENTE / PERSISTE (Detectado nuevamente en la nómina/evidencia actual)"
+        return {
+            "estado_revalidacion": dictamen,
+            "monto_viejo": monto_viejo,
+            "monto_actual": monto_nuevo,
+            "variacion": variacion,
+            "detalle": f"Se detectaron {len(coincidencias_actuales)} coincidencia(s) activa(s) en la auditoría actual."
+        }
+
+    if df_nomina_actual.empty:
+        return {
+            "estado_revalidacion": "PENDIENTE DE EVIDENCIA ACTUAL (Cargue la nómina/evidencia del período actual para cruce)",
+            "monto_viejo": monto_viejo,
+            "monto_actual": 0.0,
+            "variacion": -monto_viejo,
+            "detalle": "No hay nómina actual cargada para ejecutar el cruce digital."
+        }
+
+    return {
+        "estado_revalidacion": "SUBSANADO EN CRUCE DIGITAL (No se repite en la evidencia actual; requiere cierre documental)",
+        "monto_viejo": monto_viejo,
+        "monto_actual": 0.0,
+        "variacion": -monto_viejo,
+        "detalle": "Cruce digital autónomo completado sin reincidencia en los registros actuales."
+    }
 
 def ejecutar_auditoria_forense_automatica(df: pd.DataFrame, regimen: str, ubicacion_fuente: str) -> list:
+    if df is None or df.empty:
+        return []
     hallazgos = []
     cuentas_validas = df[df["cuenta_banco"] != "NO_REGISTRADA"]
     cuentas_dup = cuentas_validas[cuentas_validas.duplicated("cuenta_banco", keep=False)]["cuenta_banco"].unique()
@@ -473,11 +612,23 @@ def renderizar_aplicacion():
         )
         rutas = obtener_rutas_entorno(modo_entorno)
 
+        # Limpieza automática de cualquier rastro de datos de prueba si se cambió de DEMO a PRODUCCIÓN
+        if st.session_state.get("ultimo_entorno_activo") != modo_entorno:
+            st.session_state["ultimo_entorno_activo"] = modo_entorno
+            if modo_entorno == "PRODUCCIÓN":
+                st.session_state["df_nomina_actual"] = crear_dataframe_vacio_produccion()
+                st.session_state["hallazgos_trabajo"] = []
+            else:
+                st.session_state["df_nomina_actual"] = generar_datos_prueba_demo()
+                st.session_state["hallazgos_trabajo"] = []
+
         if modo_entorno == "DEMO / PRUEBA Y ENSAYO":
-            st.warning("Modo Demo aislado: las pruebas no afectan los datos de Producción.")
+            st.warning("Modo Demo aislado: contiene datos de ejemplo para simulaciones sin afectar Producción.")
             if st.button("Pasar Datos Probados a PRODUCCIÓN"):
                 msg_prom = promover_demo_a_produccion()
                 st.success(msg_prom)
+        else:
+            st.info("Entorno PRODUCCIÓN: Cero datos ficticios o de ejemplo. Solo se procesan documentos y portales reales.")
 
         st.markdown("---")
         if st.button("Restaurar Última Versión del Sistema"):
@@ -487,11 +638,10 @@ def renderizar_aplicacion():
                 st.rerun()
 
     if modo_entorno == "PRODUCCIÓN":
-        st.markdown('<div class="banner-prod"><b>ENTORNO ACTIVO: PRODUCCIÓN (100/100)</b> — Automemoria continua, trazabilidad forense SHA-256, aprendizaje autónomo y respaldo histórico activos.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="banner-prod"><b>ENTORNO ACTIVO: PRODUCCIÓN (100/100)</b> — Integridad forense estricta (cero datos ficticios), detección automática de auditorías previas CCRD/CGR, revalidación digital y trazabilidad SHA-256.</div>', unsafe_allow_html=True)
     else:
-        st.markdown('<div class="banner-demo"><b>ENTORNO ACTIVO: MODO DEMO / PRUEBA Y ENSAYO</b> — Espacio seguro para simulaciones y ensayos sin afectar Producción.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="banner-demo"><b>ENTORNO ACTIVO: MODO DEMO / PRUEBA Y ENSAYO</b> — Espacio seguro con datos de ejemplo para ensayos y capacitación sin riesgo forense.</div>', unsafe_allow_html=True)
 
-    # --- VISTA DEDICADA: ESPEJO OFICIAL Y TRANSPARENCIA (LEY 200-04) ---
     if opcion_modulo == "Espejo Oficial y Transparencia (Ley 200-04)":
         st.title("⚖️ BASA18 — Espejo Oficial y Auditoría de Transparencia (Ley 200-04)")
         if PORTAL_TRANSPARENCIA_OK:
@@ -533,6 +683,26 @@ def renderizar_aplicacion():
         )
         auditor = col_u2.text_input("Auditor / Supervisor Responsable:", value=autosave_previo.get("auditor", "Lic. Pedro Baldera, CPA"))
 
+    # --- DETECCIÓN AUTOMÁTICA DE AUDITORÍAS PREVIAS AL TOMAR LA ENTIDAD ---
+    historico_aud_global = leer_json(rutas["auditorias"], [])
+    banco_hallazgos_global = leer_json(rutas["banco_hallazgos"], [])
+    auditorias_previas_detectadas = [
+        a for a in historico_aud_global
+        if entidad.split("(")[0].strip().lower() in str(a.get("entidad", "")).lower()
+    ]
+    hallazgos_previos_banco_entidad = [
+        b for b in banco_hallazgos_global
+        if entidad.split("(")[0].strip().lower() in str(b.get("entidad_origen", "")).lower()
+    ]
+
+    if auditorias_previas_detectadas or hallazgos_previos_banco_entidad:
+        st.warning(
+            f"**DETECCIÓN AUTOMÁTICA DE ANTECEDENTES PARA {entidad.upper()}:** "
+            f"Se localizaron **{len(auditorias_previas_detectadas)} auditoría(s) previa(s)** y "
+            f"**{len(hallazgos_previos_banco_entidad)} hallazgo(s) histórico(s)** registrados. "
+            f"Diríjase a las pestañas **4** y **5** para retomar hallazgos, revalidar digitalmente (Viejo vs. Actual) y cerrar recomendaciones previas."
+        )
+
     expediente_actual = {
         "entorno": modo_entorno,
         "entidad": entidad,
@@ -550,8 +720,8 @@ def renderizar_aplicacion():
         "1. Evidencia y Nóminas (Multiformato)",
         "2. Programa Servicios Personales y Guía IA",
         "3. Checklist NOBACI Contraloría (ADC-3-005)",
-        "4. Hallazgos, Banco Histórico y Matrices Excel/Word",
-        "5. Histórico Multi-Año y Comparativo",
+        "4. Hallazgos, Banco CCRD/CGR y Seguimiento Recomendaciones",
+        "5. Histórico Multi-Año y Comparativo Viejo vs. Actual",
         "6. Presupuestos 20 Años y Ley 200-04",
         "7. IA Desarrollador y Papelera Recuperable",
         "8. Expedientes MAP, Muestreo 0-100% y Riesgo"
@@ -560,16 +730,21 @@ def renderizar_aplicacion():
     # --- PESTAÑA 1: INGESTA Y EVIDENCIA ---
     with pestanas[0]:
         st.subheader("1. Carga, Trazabilidad SHA-256 y Cruce Directo con Portales Oficiales")
+
+        opciones_fuente = ["Subir Archivo Oficial (CSV, Excel, Word, PDF)", "Portal Único / Portal Institucional (Cruce 100%)"]
+        if modo_entorno == "DEMO / PRUEBA Y ENSAYO":
+            opciones_fuente.append("Dataset de Prueba (Solo Demo)")
+
         fuente = st.radio(
             "Origen de la nómina o evidencia:",
-            ["Subir Archivo (CSV, Excel, Word, PDF)", "Portal Único / Portal Institucional (Cruce 100%)", "Dataset de Prueba"],
+            opciones_fuente,
             horizontal=True
         )
         df = None
         hash_doc = ""
-        ubicacion_evidencia = "Dataset de Simulación en Memoria"
+        ubicacion_evidencia = "Sin fuente documental cargada" if modo_entorno == "PRODUCCIÓN" else "Dataset de Simulación Demo"
 
-        if fuente == "Subir Archivo (CSV, Excel, Word, PDF)":
+        if fuente == "Subir Archivo Oficial (CSV, Excel, Word, PDF)":
             archivo = st.file_uploader("Cargar Nómina Oficial", type=["csv", "xlsx", "xls", "docx", "pdf"])
             if archivo is not None:
                 raw_bytes = archivo.getvalue()
@@ -595,7 +770,7 @@ def renderizar_aplicacion():
 
             if modo_cruce_portal == "Portal Único de Transparencia (https://transparencia.gob.do/)":
                 if st.button("Leer y Cruzar Portal Único (transparencia.gob.do)", type="primary"):
-                    df = extraer_desde_portal_web("https://transparencia.gob.do/")
+                    df = extraer_desde_portal_web("https://transparencia.gob.do/", modo_entorno)
                     hash_doc = generar_hash_archivo(("https://transparencia.gob.do/" + df.to_csv(index=False)).encode("utf-8"))
                     ubicacion_evidencia = f"Portal Único RD: https://transparencia.gob.do/ (SHA-256: {hash_doc[:16]}...)"
                     registrar_evento_aprendizaje_global(rutas, entidad, "Cruce Portal Único", "https://transparencia.gob.do/", {"registros": len(df)})
@@ -604,7 +779,7 @@ def renderizar_aplicacion():
                 url_default_inst = info_entidad_auto["portal"] if info_entidad_auto else "https://infotep.gob.do/transparencia/"
                 url_portal = st.text_input("URL del Portal Institucional:", value=url_default_inst)
                 if url_portal and st.button("Leer y Cruzar Portal Institucional", type="primary"):
-                    df = extraer_desde_portal_web(url_portal.strip())
+                    df = extraer_desde_portal_web(url_portal.strip(), modo_entorno)
                     hash_doc = generar_hash_archivo((url_portal + df.to_csv(index=False)).encode("utf-8"))
                     ubicacion_evidencia = f"Portal Institucional: {url_portal.strip()} (SHA-256: {hash_doc[:16]}...)"
                     registrar_evento_aprendizaje_global(rutas, entidad, "Cruce Portal Institucional", url_portal.strip(), {"registros": len(df)})
@@ -622,30 +797,43 @@ def renderizar_aplicacion():
                     sel_da = st.selectbox("Seleccione recurso oficial encontrado para auditar:", opciones_da)
                     if st.button("Cargar Recurso Oficial Seleccionado"):
                         url_elegida = df_da.iloc[opciones_da.index(sel_da)]["URL_Directa"]
-                        df = extraer_desde_portal_web(url_elegida)
+                        df = extraer_desde_portal_web(url_elegida, modo_entorno)
                         hash_doc = generar_hash_archivo((url_elegida + df.to_csv(index=False)).encode("utf-8"))
                         ubicacion_evidencia = f"Datos Abiertos RD: {url_elegida} (SHA-256: {hash_doc[:16]}...)"
 
+        elif fuente == "Dataset de Prueba (Solo Demo)" and modo_entorno == "DEMO / PRUEBA Y ENSAYO":
+            df = generar_datos_prueba_demo()
+            hash_doc = generar_hash_archivo(df.to_csv(index=False).encode("utf-8"))
+            ubicacion_evidencia = f"Dataset Demo Simulado (SHA-256: {hash_doc[:16]}...)"
+
         if df is None:
-            if "df_nomina_actual" in st.session_state:
+            if "df_nomina_actual" in st.session_state and not st.session_state["df_nomina_actual"].empty:
                 df = st.session_state["df_nomina_actual"]
                 hash_doc = expediente_actual.get("hash_evidencia", generar_hash_archivo(df.to_csv(index=False).encode("utf-8")))
             else:
-                df = generar_datos_prueba()
-                hash_doc = generar_hash_archivo(df.to_csv(index=False).encode("utf-8"))
+                if modo_entorno == "PRODUCCIÓN":
+                    df = crear_dataframe_vacio_produccion()
+                    hash_doc = "PENDIENTE_CARGA_DOCUMENTAL_REAL"
+                else:
+                    df = generar_datos_prueba_demo()
+                    hash_doc = generar_hash_archivo(df.to_csv(index=False).encode("utf-8"))
 
         expediente_actual["hash_evidencia"] = hash_doc
         expediente_actual["ubicacion_evidencia"] = ubicacion_evidencia
         st.session_state["df_nomina_actual"] = df
 
-        st.info(f"**Ubicación Evidencia:** `{ubicacion_evidencia}` | **Hash SHA-256 Completo:** `{hash_doc}`")
+        if modo_entorno == "PRODUCCIÓN" and df.empty:
+            st.warning("PRODUCCIÓN LISTA PARA AUDITORÍA REAL: Suba la nómina oficial (Excel, CSV, Word, PDF) o lea el portal de transparencia institucional para iniciar el cruce forense. No existen datos ficticios precargados.")
+        else:
+            st.info(f"**Ubicación Evidencia:** `{ubicacion_evidencia}` | **Hash SHA-256 Completo:** `{hash_doc}`")
+
         df_editado = st.data_editor(df, num_rows="dynamic", use_container_width=True, key="editor_nomina_vivo")
         st.session_state["df_nomina_actual"] = df_editado
 
     # --- PESTAÑA 2: PROGRAMA SERVICIOS PERSONALES Y GUÍA DE PROGRAMAS CON IA ---
     with pestanas[1]:
         st.subheader("2. Programa Servicios Personales y Guía de Programas de Auditoría Forense (Autollenado IA)")
-        st.caption("Sin códigos fijos rígidos: seleccione de la Guía de Programas o genere nuevos programas forenses con IA y guárdelos en la base de datos.")
+        st.caption("Seleccione de la Guía de Programas o genere nuevos programas forenses con IA y guárdelos en la base de datos.")
 
         prog_guardado = leer_json(rutas["programa_4x1"], [])
         if not prog_guardado:
@@ -744,19 +932,22 @@ def renderizar_aplicacion():
 
         hallazgos_auto = ejecutar_auditoria_forense_automatica(st.session_state["df_nomina_actual"], regimen, ubicacion_evidencia)
         if st.button("Ejecutar Verificación Automática sobre Nómina Cargada"):
-            reglas_detectadas = {h["titulo"] for h in hallazgos_auto}
-            for i, r in df_chk.iterrows():
-                if r["Codigo"] == "RIESGO-REG-01" and any("Fantasma" in t or "Doble" in t for t in reglas_detectadas):
-                    df_chk.at[i, "Cumple"] = "NO CUMPLE (Alerta Automática)"
-                    df_chk.at[i, "Evidencia"] = "Detectado automáticamente en cruce de nómina/asistencia."
-                elif r["Codigo"] == "ADC-3-006.97/103" and any("Horas Extraordinarias" in t for t in reglas_detectadas):
-                    df_chk.at[i, "Cumple"] = "NO CUMPLE (Alerta Automática)"
-                    df_chk.at[i, "Evidencia"] = "Exceso de horas extras detectado sobre el tope del 30%."
-                elif r["Cumple"] == "Pendiente":
-                    df_chk.at[i, "Cumple"] = "CUMPLE (Verificado)"
-            escribir_json(rutas["checklist_nobaci"], df_chk.to_dict(orient="records"))
-            registrar_evento_aprendizaje_global(rutas, entidad, "Checklist NOBACI", "Verificación automática ejecutada")
-            st.success("Checklist NOBACI evaluado y autoguardado.")
+            if st.session_state["df_nomina_actual"].empty:
+                st.error("Debe cargar primero una nómina real en la Pestaña 1 antes de verificar controles.")
+            else:
+                reglas_detectadas = {h["titulo"] for h in hallazgos_auto}
+                for i, r in df_chk.iterrows():
+                    if r["Codigo"] == "RIESGO-REG-01" and any("Fantasma" in t or "Doble" in t for t in reglas_detectadas):
+                        df_chk.at[i, "Cumple"] = "NO CUMPLE (Alerta Automática)"
+                        df_chk.at[i, "Evidencia"] = "Detectado automáticamente en cruce de nómina/asistencia."
+                    elif r["Codigo"] == "ADC-3-006.97/103" and any("Horas Extraordinarias" in t for t in reglas_detectadas):
+                        df_chk.at[i, "Cumple"] = "NO CUMPLE (Alerta Automática)"
+                        df_chk.at[i, "Evidencia"] = "Exceso de horas extras detectado sobre el tope del 30%."
+                    elif r["Cumple"] == "Pendiente":
+                        df_chk.at[i, "Cumple"] = "CUMPLE (Verificado)"
+                escribir_json(rutas["checklist_nobaci"], df_chk.to_dict(orient="records"))
+                registrar_evento_aprendizaje_global(rutas, entidad, "Checklist NOBACI", "Verificación automática ejecutada")
+                st.success("Checklist NOBACI evaluado y autoguardado.")
 
         df_chk_edit = st.data_editor(
             df_chk,
@@ -767,20 +958,164 @@ def renderizar_aplicacion():
         escribir_json(rutas["checklist_nobaci"], df_chk_edit.to_dict(orient="records"))
         st.session_state["df_checklist_actual"] = df_chk_edit
 
-    # --- PESTAÑA 4: HALLAZGOS, BANCO HISTÓRICO, CALIDAD Y EXPORTABLES EXCEL/WORD ---
+    # --- PESTAÑA 4: HALLAZGOS, BANCO CCRD/CGR, REVALIDACIÓN DIGITAL Y SEGUIMIENTO ---
     with pestanas[3]:
-        st.subheader("4. Generación de Hallazgos, Banco Histórico Reutilizable, Calidad CGR/CCRD y Reportes")
+        st.subheader("4. Hallazgos, Rastreo en Cámara de Cuentas / Contraloría RD y Seguimiento de Recomendaciones")
 
         hallazgos_detectados = ejecutar_auditoria_forense_automatica(st.session_state["df_nomina_actual"], regimen, ubicacion_evidencia)
         if "hallazgos_trabajo" not in st.session_state:
             st.session_state["hallazgos_trabajo"] = hallazgos_detectados
 
+        # --- SUB-BLOQUE A: RASTREO Y COPIA DESDE CÁMARA DE CUENTAS (CCRD) Y CONTRALORÍA (CGR) ---
+        with st.expander("Rastrear, Copiar y Retomar Hallazgos de Auditorías Publicadas (CCRD y Contraloría RD)", expanded=True):
+            c_cc1, c_cc2 = st.columns([2, 1])
+            if c_cc1.button("Buscar Informes Publicados en CCRD y Contraloría para esta Entidad", type="primary"):
+                with st.spinner("Consultando portales de Cámara de Cuentas y Contraloría General de la República..."):
+                    st.session_state["informes_ccrd_cgr"] = buscar_informes_publicados_ccrd_cgr(entidad)
+
+            pdf_informe_ccrd = c_cc2.file_uploader("O subir Informe PDF Oficial CCRD / CGR", type=["pdf"], key="pdf_ccrd_cgr")
+            if pdf_informe_ccrd is not None:
+                extraidos_pdf = extraer_hallazgos_desde_informe_pdf(pdf_informe_ccrd.getvalue(), pdf_informe_ccrd.name, entidad)
+                if extraidos_pdf:
+                    banco_act = leer_json(rutas["banco_hallazgos"], [])
+                    firmas_ex = {b.get("firma_unica") for b in banco_act}
+                    agregados_pdf = 0
+                    for hp in extraidos_pdf:
+                        f_u = hashlib.sha256(f"{hp['titulo']}{hp['condicion']}".encode("utf-8")).hexdigest()[:16]
+                        if f_u not in firmas_ex:
+                            hp["firma_unica"] = f_u
+                            banco_act.append(hp)
+                            agregados_pdf += 1
+                    escribir_json(rutas["banco_hallazgos"], banco_act)
+                    st.success(f"Se extrajeron e incorporaron {agregados_pdf} hallazgo(s) reales desde el informe PDF oficial de CCRD/CGR.")
+                else:
+                    st.warning("No se detectaron bloques con la estructura 'Hallazgo No.' en ese PDF.")
+
+            if "informes_ccrd_cgr" in st.session_state:
+                lista_inf = st.session_state["informes_ccrd_cgr"]
+                if lista_inf:
+                    st.markdown(f"**Informes Oficiales Localizados para {entidad}:**")
+                    st.dataframe(pd.DataFrame(lista_inf), use_container_width=True)
+                    opciones_inf = [f"{x['organo_rector']} | {x['titulo_informe']}" for x in lista_inf]
+                    sel_inf = st.selectbox("Seleccione informe publicado para importar o registrar en antecedentes:", opciones_inf)
+                    if st.button("Importar y Copiar Hallazgos desde el Informe Seleccionado"):
+                        inf_obj = lista_inf[opciones_inf.index(sel_inf)]
+                        try:
+                            r_pdf = requests.get(inf_obj["url_documento"], timeout=20)
+                            if r_pdf.status_code == 200 and (inf_obj["url_documento"].lower().endswith(".pdf") or "pdf" in r_pdf.headers.get("Content-Type", "").lower()):
+                                hall_imp = extraer_hallazgos_desde_informe_pdf(r_pdf.content, inf_obj["titulo_informe"], entidad)
+                            else:
+                                hall_imp = [{
+                                    "id": f"REF-CCRD-{datetime.datetime.now().strftime('%H%M%S')}",
+                                    "titulo": f"Antecedente Publicado ({inf_obj['organo_rector']}): {inf_obj['titulo_informe'][:75]}",
+                                    "empleado": "Institucional / Entidad Auditada",
+                                    "monto": 0.0,
+                                    "riesgo": "ALTO",
+                                    "condicion": f"Informe oficial publicado en {inf_obj['organo_rector']}: {inf_obj['titulo_informe']}. Enlace: {inf_obj['url_documento']}",
+                                    "criterio": "Ley 10-04 CCRD / Ley 10-07 CGR / NOBACI",
+                                    "causa": "Hallazgo previo reportado por el órgano de control externo/interno.",
+                                    "responsabilidad": "Seguimiento obligatorio de cumplimiento de recomendaciones.",
+                                    "ubicacion_evidencia": inf_obj["url_documento"],
+                                    "entidad_origen": entidad,
+                                    "estado_seguimiento": "Pendiente de Revalidación",
+                                    "pasos_cierre": [],
+                                }]
+                            banco_act = leer_json(rutas["banco_hallazgos"], [])
+                            for h_i in hall_imp:
+                                h_i["firma_unica"] = hashlib.sha256(f"{h_i['titulo']}{h_i['condicion']}".encode("utf-8")).hexdigest()[:16]
+                                banco_act.append(h_i)
+                            escribir_json(rutas["banco_hallazgos"], banco_act)
+                            st.success(f"Se copiaron {len(hall_imp)} registro(s) al Banco Histórico de Hallazgos para revalidación.")
+                            st.rerun()
+                        except Exception as ex_inf:
+                            st.error(f"No se pudo descargar el documento directo ({ex_inf}). Puede descargarlo y subirlo en PDF arriba.")
+                else:
+                    st.info("No se hallaron enlaces directos nuevos en la búsqueda web automática; puede subir el PDF oficial de CCRD/CGR directamente en el cargador lateral.")
+
+        # --- SUB-BLOQUE B: REVALIDACIÓN AUTÓNOMA DIGITAL Y CIERRE DE RECOMENDACIONES PREVIAS ---
+        banco_hallazgos = leer_json(rutas["banco_hallazgos"], [])
+        hallazgos_coincidentes = [
+            b for b in banco_hallazgos
+            if entidad.split("(")[0].strip().lower() in str(b.get("entidad_origen", "")).lower()
+        ]
+
+        if hallazgos_coincidentes:
+            with st.expander("Revalidación Digital Autónoma (Viejo vs. Actual) y Cierre de Recomendaciones Previas", expanded=True):
+                st.markdown(f"Se detectaron **{len(hallazgos_coincidentes)} hallazgo(s) previo(s)** para **{entidad}**.")
+
+                if st.button("Ejecutar Revalidación Digital Autónoma de Todos los Hallazgos Previos vs. Nómina Actual", type="primary"):
+                    resultados_rev = []
+                    for hp in hallazgos_coincidentes:
+                        rev = revalidar_hallazgo_previo_autonomo(hp, st.session_state["df_nomina_actual"], st.session_state["hallazgos_trabajo"])
+                        hp["estado_seguimiento"] = rev["estado_revalidacion"]
+                        resultados_rev.append({
+                            "ID Previo": hp.get("id"),
+                            "Hallazgo Previo": hp.get("titulo"),
+                            "Monto Viejo (RD$)": rev["monto_viejo"],
+                            "Monto Actual (RD$)": rev["monto_actual"],
+                            "Variación (RD$)": rev["variacion"],
+                            "Dictamen Revalidación Autónoma": rev["estado_revalidacion"],
+                        })
+                    escribir_json(rutas["banco_hallazgos"], banco_hallazgos)
+                    st.dataframe(pd.DataFrame(resultados_rev), use_container_width=True)
+
+                opciones_seg = [f"{b.get('id')} | {b.get('titulo')} [{b.get('estado_seguimiento', 'Pendiente')}]" for b in hallazgos_coincidentes]
+                sel_seg = st.selectbox("Seleccione Hallazgo Previo para Retomar, Subsanar o Cerrar Pasos de Recomendación:", opciones_seg)
+                hallazgo_sel_seg = hallazgos_coincidentes[opciones_seg.index(sel_seg)]
+
+                c_ret1, c_ret2 = st.columns(2)
+                if c_ret1.button("Retomar e Incorporar este Hallazgo a la Matriz Activa"):
+                    copia_h = dict(hallazgo_sel_seg)
+                    copia_h["id"] = f"HF-REINC-{len(st.session_state['hallazgos_trabajo'])+1:02d}"
+                    st.session_state["hallazgos_trabajo"].append(copia_h)
+                    st.success("Hallazgo previo retomado e incorporado a la auditoría en curso.")
+                    st.rerun()
+
+                with st.form("form_cierre_recomendacion_previa"):
+                    st.markdown("##### Cierre de Pasos de Recomendación Previa (Subsanación Documental Auditada)")
+                    nuevo_estado_rec = st.selectbox(
+                        "Estado de la Recomendación Previa:",
+                        [
+                            "SUBSANADA Y CERRADA (100% Verificada)",
+                            "EN PROCESO DE SUBSANACIÓN (Parcial)",
+                            "NO SUBSANADA / REINCIDENTE (Se mantiene en informe actual)",
+                        ]
+                    )
+                    proc_aplicados = st.text_area("Procedimientos de Auditoría Aplicados para Verificar el Cierre:")
+                    justificacion_cierre = st.text_area("Justificación Técnica y Legal del Auditor:")
+                    ref_evidencia_cierre = st.text_input("Referencia Papel de Trabajo / Ubicación de Evidencia:", value="PT-SEG-01")
+                    archivo_ev_cierre = st.file_uploader("Adjuntar Evidencia Documental de Subsanación (PDF, Excel, Word, Imagen):", type=["pdf", "xlsx", "docx", "png", "jpg"], key="ev_cierre_rec")
+
+                    if st.form_submit_button("Registrar Cierre de Paso y Guardar Evidencia"):
+                        hash_ev_cierre = generar_hash_archivo(archivo_ev_cierre.getvalue()) if archivo_ev_cierre is not None else "SIN_ADJUNTO_DIGITAL"
+                        nombre_adj = archivo_ev_cierre.name if archivo_ev_cierre is not None else "Solo referencia documental"
+                        paso_registro = {
+                            "fecha": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            "auditor": auditor,
+                            "estado": nuevo_estado_rec,
+                            "procedimientos_aplicados": proc_aplicados,
+                            "justificacion": justificacion_cierre,
+                            "ubicacion_evidencia": f"{ref_evidencia_cierre} | Archivo: {nombre_adj} (SHA-256: {hash_ev_cierre[:16]}...)",
+                        }
+                        for b_item in banco_hallazgos:
+                            if b_item.get("id") == hallazgo_sel_seg.get("id") and b_item.get("titulo") == hallazgo_sel_seg.get("titulo"):
+                                b_item["estado_seguimiento"] = nuevo_estado_rec
+                                b_item.setdefault("pasos_cierre", []).append(paso_registro)
+                        escribir_json(rutas["banco_hallazgos"], banco_hallazgos)
+                        registrar_evento_aprendizaje_global(rutas, entidad, "Cierre Recomendación Previa", f"{hallazgo_sel_seg.get('id')} -> {nuevo_estado_rec}")
+                        st.success("Paso de recomendación actualizado, justificado y respaldado con trazabilidad SHA-256.")
+                        st.rerun()
+
+                if hallazgo_sel_seg.get("pasos_cierre"):
+                    st.markdown("**Bitácora de Pasos de Cierre y Evidencias Registradas:**")
+                    st.dataframe(pd.DataFrame(hallazgo_sel_seg["pasos_cierre"]), use_container_width=True)
+
+        st.markdown("---")
         col_h1, col_h2 = st.columns(2)
         if col_h1.button("Recalcular Hallazgos Automáticos desde Nómina"):
             st.session_state["hallazgos_trabajo"] = hallazgos_detectados
             st.rerun()
 
-        banco_hallazgos = leer_json(rutas["banco_hallazgos"], [])
         if col_h2.button("Guardar Hallazgos Actuales en el Banco Histórico"):
             firmas_existentes = {b.get("firma_unica") for b in banco_hallazgos}
             nuevos = 0
@@ -791,23 +1126,13 @@ def renderizar_aplicacion():
                     item_banco["firma_unica"] = firma
                     item_banco["entidad_origen"] = entidad
                     item_banco["periodo"] = f"{fecha_desde} a {fecha_hasta}"
+                    item_banco["estado_seguimiento"] = "Pendiente de Revalidación"
+                    item_banco["pasos_cierre"] = []
                     banco_hallazgos.append(item_banco)
                     nuevos += 1
             escribir_json(rutas["banco_hallazgos"], banco_hallazgos)
             registrar_evento_aprendizaje_global(rutas, entidad, "Banco Histórico Hallazgos", f"{nuevos} nuevos hallazgos guardados")
             st.success(f"{nuevos} hallazgo(s) incorporados al Banco Histórico Reutilizable.")
-
-        if banco_hallazgos:
-            with st.expander("Banco Histórico de Hallazgos (Reutilizar en esta Auditoría)"):
-                opciones_banco = [f"{b.get('id')} | {b.get('titulo')} ({b.get('entidad_origen', '')})" for b in banco_hallazgos]
-                sel_banco = st.selectbox("Seleccione hallazgo histórico para aplicar:", opciones_banco)
-                if st.button("Aplicar Hallazgo del Banco a esta Auditoría"):
-                    idx_b = opciones_banco.index(sel_banco)
-                    copia_h = dict(banco_hallazgos[idx_b])
-                    copia_h["id"] = f"HF-REU-{len(st.session_state['hallazgos_trabajo'])+1:02d}"
-                    st.session_state["hallazgos_trabajo"].append(copia_h)
-                    st.success("Hallazgo histórico aplicado a la matriz activa.")
-                    st.rerun()
 
         with st.expander("Agregar Hallazgo Manual Extra (Con Criterio y Atributos Completos)"):
             with st.form("form_hallazgo_manual"):
@@ -873,9 +1198,9 @@ def renderizar_aplicacion():
             file_name=f"Informe_Forense_{entidad[:20].replace(' ', '_')}.docx"
         )
 
-    # --- PESTAÑA 5: HISTÓRICO MULTI-AÑO, TRANSCRIPCIÓN Y COMPARATIVO ---
+    # --- PESTAÑA 5: HISTÓRICO MULTI-AÑO, TRANSCRIPCIÓN Y COMPARATIVO VIEJO VS ACTUAL ---
     with pestanas[4]:
-        st.subheader("5. Histórico Multi-Año por Empresa/Entidad, Transcripción Editable y Comparativo Interanual")
+        st.subheader("5. Histórico Multi-Año por Empresa/Entidad, Revalidación y Comparativo Viejo vs. Actual")
         historico_aud = leer_json(rutas["auditorias"], [])
 
         if st.button("Guardar Auditoría Completa en el Histórico de esta Entidad", type="primary"):
@@ -903,22 +1228,22 @@ def renderizar_aplicacion():
             st.success(f"Auditoría {id_aud} guardada y acumulada en el histórico de {entidad}.")
             st.rerun()
 
-        auditorias_entidad = [a for a in historico_aud if a.get("entidad") == entidad]
+        auditorias_entidad = [a for a in historico_aud if entidad.split("(")[0].strip().lower() in str(a.get("entidad", "")).lower()]
         if auditorias_entidad:
             df_acum = pd.DataFrame([{
                 "ID": a["id_auditoria"], "Desde": a["periodo_desde"], "Hasta": a["periodo_hasta"],
                 "Hallazgos": a["cantidad_hallazgos"], "Monto Observado (RD$)": a["monto_observado"], "Guardado": a["fecha_guardado"]
             } for a in auditorias_entidad])
-            st.markdown(f"#### Acumulado Multi-Año para: **{entidad}**")
+            st.markdown(f"#### Acumulado Multi-Año Detectado para: **{entidad}**")
             st.dataframe(df_acum, use_container_width=True)
 
             opciones_prev = [f"{a['id_auditoria']} ({a['periodo_desde']} a {a['periodo_hasta']})" for a in auditorias_entidad]
-            sel_prev = st.selectbox("Cargar Auditoría Previa (Transcribir en texto, editar, copiar, borrar o comparar):", opciones_prev)
+            sel_prev = st.selectbox("Cargar Auditoría Previa (Transcribir en texto, retomar hallazgos, comparar Viejo vs. Actual):", opciones_prev)
             idx_p = opciones_prev.index(sel_prev)
             aud_sel = auditorias_entidad[idx_p]
 
-            texto_editado = st.text_area("Transcripción en Texto de Auditoría Previa (Editable):", value=aud_sel.get("transcripcion_texto", ""), height=220)
-            c_ed1, c_ed2, c_ed3 = st.columns(3)
+            texto_editado = st.text_area("Transcripción en Texto de Auditoría Previa (Editable):", value=aud_sel.get("transcripcion_texto", ""), height=200)
+            c_ed1, c_ed2, c_ed3, c_ed4 = st.columns(4)
             if c_ed1.button("Salvar Cambios en Transcripción"):
                 for item in historico_aud:
                     if item["id_auditoria"] == aud_sel["id_auditoria"]:
@@ -926,13 +1251,36 @@ def renderizar_aplicacion():
                 escribir_json(rutas["auditorias"], historico_aud)
                 st.success("Transcripción actualizada y guardada.")
 
-            if c_ed2.button("Comparar Hallazgos Actuales vs Auditoría Previa"):
+            if c_ed2.button("Comparar Viejo vs. Actual"):
                 monto_act = sum(float(x.get("monto", 0)) for x in st.session_state["hallazgos_trabajo"])
                 monto_ant = float(aud_sel.get("monto_observado", 0))
                 dif_interanual = monto_act - monto_ant
-                st.info(f"Período Actual: RD$ {monto_act:,.2f} vs Período Previo: RD$ {monto_ant:,.2f} | Variación: RD$ {dif_interanual:,.2f}")
+                comp_rows = [
+                    {
+                        "Indicador": "Cantidad de Hallazgos",
+                        "Auditoría Vieja": aud_sel.get("cantidad_hallazgos", 0),
+                        "Auditoría Actual": len(st.session_state["hallazgos_trabajo"]),
+                        "Variación": len(st.session_state["hallazgos_trabajo"]) - aud_sel.get("cantidad_hallazgos", 0),
+                    },
+                    {
+                        "Indicador": "Monto Observado (RD$)",
+                        "Auditoría Vieja": monto_ant,
+                        "Auditoría Actual": monto_act,
+                        "Variación": dif_interanual,
+                    },
+                ]
+                st.dataframe(pd.DataFrame(comp_rows), use_container_width=True)
 
-            if c_ed3.button("Eliminar Registro (Con Respaldo en Papelera)"):
+            if c_ed3.button("Retomar Todos los Hallazgos Previos"):
+                retomados = 0
+                for h_old in aud_sel.get("hallazgos", []):
+                    copia_old = dict(h_old)
+                    copia_old["id"] = f"HF-RET-{len(st.session_state['hallazgos_trabajo'])+1:02d}"
+                    st.session_state["hallazgos_trabajo"].append(copia_old)
+                    retomados += 1
+                st.success(f"Se retomaron {retomados} hallazgo(s) de la auditoría previa hacia la Pestaña 4 para revalidación.")
+
+            if c_ed4.button("Eliminar Registro (Papelera)"):
                 registrar_en_papelera(rutas, "Auditoría Histórica", f"{aud_sel['id_auditoria']} - {entidad}", aud_sel)
                 historico_restante = [a for a in historico_aud if a["id_auditoria"] != aud_sel["id_auditoria"]]
                 escribir_json(rutas["auditorias"], historico_restante)
@@ -950,7 +1298,7 @@ def renderizar_aplicacion():
             ent_filtrada = df_pres
         st.dataframe(ent_filtrada, use_container_width=True)
 
-        total_nom = float(st.session_state["df_nomina_actual"]["salario_bruto"].sum() + st.session_state["df_nomina_actual"]["horas_extras"].sum())
+        total_nom = float(st.session_state["df_nomina_actual"]["salario_bruto"].sum() + st.session_state["df_nomina_actual"]["horas_extras"].sum()) if not st.session_state["df_nomina_actual"].empty else 0.0
         cruce = auditar_presupuesto_vs_nomina(ent_filtrada, total_nom)
         m1, m2, m3 = st.columns(3)
         m1.metric("Presupuesto Final Ajustado", f"RD$ {cruce['presupuesto_final_ajustado']:,.2f}")
