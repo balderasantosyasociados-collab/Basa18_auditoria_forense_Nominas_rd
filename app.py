@@ -9,9 +9,11 @@ import datetime
 import requests
 import io
 import os
+import re
+import json
 import pandas as pd
 from urllib.parse import urljoin
-from bs4 import BeautifulSoup
+from html.parser import HTMLParser
 
 st.set_page_config(
     page_title="BASA18 - Sistema Integral de Auditoría Forense RD (NIA / ISSAI / CGR / CCRD)",
@@ -20,7 +22,7 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# --- ESCUDO AUTÓNOMO DE DEPENDENCIAS ---
+# --- ESCUDO AUTÓNOMO DE DEPENDENCIAS (SE EJECUTA ANTES DE IMPORTAR LIBRERÍAS EXTERNAS) ---
 def instalar_silencioso(paquete_pip: str):
     try:
         subprocess.run(
@@ -31,9 +33,9 @@ def instalar_silencioso(paquete_pip: str):
         pass
 
 for mod, pkg in [
+    ("bs4", "beautifulsoup4"), ("lxml", "lxml"),
     ("fpdf", "fpdf2"), ("pandas", "pandas"), ("openpyxl", "openpyxl"),
     ("docx", "python-docx"), ("pdfplumber", "pdfplumber"),
-    ("bs4", "beautifulsoup4"), ("lxml", "lxml"),
     ("cloudscraper", "cloudscraper"), ("curl_cffi", "curl-cffi"),
     ("PIL", "Pillow"), ("pytesseract", "pytesseract")
 ]:
@@ -41,6 +43,36 @@ for mod, pkg in [
         importlib.import_module(mod)
     except ImportError:
         instalar_silencioso(pkg)
+
+try:
+    from bs4 import BeautifulSoup
+    BS4_DISPONIBLE = True
+except ImportError:
+    BS4_DISPONIBLE = False
+
+    class _ExtractorEnlacesNativo(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.enlaces = []
+            self._href = None
+            self._texto = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag.lower() == "a":
+                for k, v in attrs:
+                    if k.lower() == "href" and v:
+                        self._href = v
+                        self._texto = []
+
+        def handle_data(self, data):
+            if self._href is not None:
+                self._texto.append(data)
+
+        def handle_endtag(self, tag):
+            if tag.lower() == "a" and self._href is not None:
+                self.enlaces.append((" ".join("".join(self._texto).split()), self._href))
+                self._href = None
+                self._texto = []
 
 try:
     from fpdf import FPDF
@@ -170,6 +202,25 @@ COLUMNAS_REQUERIDAS = [
 def generar_hash_archivo(contenido_bytes: bytes) -> str:
     return hashlib.sha256(contenido_bytes).hexdigest()
 
+def registrar_evento_aprendizaje_global(rutas: dict, entidad: str, modulo: str, detalle: str, metricas: dict | None = None):
+    """Registra continuamente cada análisis y carga de datos para autoactualización del sistema."""
+    ruta_apr = os.path.join(os.path.dirname(rutas["auditorias"]), "mejora_continua_ia.json")
+    evento = {
+        "fecha": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "entidad": entidad,
+        "modulo": modulo,
+        "detalle": detalle,
+    }
+    if metricas:
+        evento.update(metricas)
+
+    if EXPEDIENTES_MAP_OK:
+        registrar_aprendizaje_continuo(ruta_apr, evento)
+    else:
+        hist = leer_json(ruta_apr, [])
+        hist.append(evento)
+        escribir_json(ruta_apr, hist)
+
 def consultar_ia_gratuita(prompt_texto: str, rol_sistema: str = "Eres un Auditor Forense experto en NIA, ISSAI y leyes de República Dominicana.") -> str:
     try:
         resp = requests.post(
@@ -244,8 +295,7 @@ def extraer_desde_pdf(archivo_bytes: bytes) -> pd.DataFrame:
 def extraer_desde_portal_web(url: str) -> pd.DataFrame:
     """
     Lee al 100% portales institucionales o el Portal Único (transparencia.gob.do).
-    Si la URL raíz no contiene una tabla directa, rastrea enlaces internos de nómina/presupuesto
-    y consulta la API REST oficial del portal para evitar fallos de lectura.
+    Incluye extracción HTML con BeautifulSoup y respaldo nativo HTMLParser.
     """
     headers_web = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36",
@@ -281,16 +331,26 @@ def extraer_desde_portal_web(url: str) -> pd.DataFrame:
         pass
 
     # Intento 2: Rastreo profundo de enlaces descargables (.xlsx, .csv, .pdf) dentro del portal
-    soup = BeautifulSoup(contenido, "html.parser")
+    html_texto = contenido.decode("utf-8", errors="ignore")
+    pares_crudos = []
+    if BS4_DISPONIBLE:
+        soup = BeautifulSoup(html_texto, "html.parser")
+        for a in soup.find_all("a", href=True):
+            pares_crudos.append((" ".join(a.get_text().split()), a["href"].strip()))
+    else:
+        parser_nativo = _ExtractorEnlacesNativo()
+        parser_nativo.feed(html_texto)
+        pares_crudos = parser_nativo.enlaces
+
     enlaces_candidatos = []
-    for a in soup.find_all("a", href=True):
-        href_abs = urljoin(url, a["href"].strip())
-        txt = " ".join(a.get_text().split()).lower()
+    for texto_raw, href_raw in pares_crudos:
+        href_abs = urljoin(url, href_raw)
+        txt = texto_raw.lower()
         if any(k in txt or k in href_abs.lower() for k in ["nomina", "nómina", "empleado", "presupuesto", "ejecucion", "transparencia"]):
             if href_abs.lower().endswith((".csv", ".xlsx", ".xls", ".pdf")):
-                enlaces_candidatos.insert(0, (a.get_text().strip() or href_abs, href_abs))
+                enlaces_candidatos.insert(0, (texto_raw or href_abs, href_abs))
             else:
-                enlaces_candidatos.append((a.get_text().strip() or href_abs, href_abs))
+                enlaces_candidatos.append((texto_raw or href_abs, href_abs))
 
     for titulo_link, link_doc in enlaces_candidatos[:5]:
         if link_doc.lower().endswith((".csv", ".xlsx", ".xls", ".pdf")):
@@ -524,6 +584,7 @@ def renderizar_aplicacion():
                     df = extraer_desde_word(raw_bytes)
                 elif n.endswith(".pdf"):
                     df = extraer_desde_pdf(raw_bytes)
+                registrar_evento_aprendizaje_global(rutas, entidad, "Carga Archivo Nómina", archivo.name, {"registros": len(df)})
 
         elif fuente == "Portal Único / Portal Institucional (Cruce 100%)":
             modo_cruce_portal = st.radio(
@@ -537,6 +598,7 @@ def renderizar_aplicacion():
                     df = extraer_desde_portal_web("https://transparencia.gob.do/")
                     hash_doc = generar_hash_archivo(("https://transparencia.gob.do/" + df.to_csv(index=False)).encode("utf-8"))
                     ubicacion_evidencia = f"Portal Único RD: https://transparencia.gob.do/ (SHA-256: {hash_doc[:16]}...)"
+                    registrar_evento_aprendizaje_global(rutas, entidad, "Cruce Portal Único", "https://transparencia.gob.do/", {"registros": len(df)})
 
             elif modo_cruce_portal == "Portal Institucional Específico (URL)":
                 url_default_inst = info_entidad_auto["portal"] if info_entidad_auto else "https://infotep.gob.do/transparencia/"
@@ -545,6 +607,7 @@ def renderizar_aplicacion():
                     df = extraer_desde_portal_web(url_portal.strip())
                     hash_doc = generar_hash_archivo((url_portal + df.to_csv(index=False)).encode("utf-8"))
                     ubicacion_evidencia = f"Portal Institucional: {url_portal.strip()} (SHA-256: {hash_doc[:16]}...)"
+                    registrar_evento_aprendizaje_global(rutas, entidad, "Cruce Portal Institucional", url_portal.strip(), {"registros": len(df)})
 
             elif modo_cruce_portal == "Búsqueda en Datos Abiertos RD (datos.gob.do)" and EXTRACTOR_PUBLICO_OK:
                 col_b1, col_b2 = st.columns([3, 1])
@@ -584,7 +647,6 @@ def renderizar_aplicacion():
         st.subheader("2. Programa Servicios Personales y Guía de Programas de Auditoría Forense (Autollenado IA)")
         st.caption("Sin códigos fijos rígidos: seleccione de la Guía de Programas o genere nuevos programas forenses con IA y guárdelos en la base de datos.")
 
-        # Limpieza automática de referencias fijas antiguas si existen en datos guardados
         prog_guardado = leer_json(rutas["programa_4x1"], [])
         if not prog_guardado:
             prog_guardado = [
@@ -605,7 +667,6 @@ def renderizar_aplicacion():
                 if "4X1" in str(fila_p.get("Ref_PT", "")).upper():
                     fila_p["Ref_PT"] = f"PT-SP-{str(i + 1).zfill(2)}"
 
-        # Guía de Programas de Auditoría Forense y Autollenado con IA
         if EXPEDIENTES_MAP_OK:
             with st.expander("Guía de Programas de Auditoría Forense y Autollenado Automático con IA", expanded=True):
                 cg1, cg2 = st.columns([2, 1])
@@ -623,16 +684,9 @@ def renderizar_aplicacion():
                     contexto_hall = f"Entidad: {entidad}, Registros nómina: {len(st.session_state['df_nomina_actual'])}"
                     nuevos_procs = generar_programa_auditoria_con_ia(nombre_nuevo_prog, entidad, contexto_hall)
                     escribir_json(rutas["programa_4x1"], nuevos_procs)
-                    ruta_apr = os.path.join(os.path.dirname(rutas["auditorias"]), "mejora_continua_ia.json")
-                    registrar_aprendizaje_continuo(
-                        ruta_apr,
-                        {
-                            "fecha": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                            "entidad": entidad,
-                            "modulo": "Guía Programas IA",
-                            "programa": nombre_nuevo_prog,
-                            "procedimientos_generados": len(nuevos_procs),
-                        },
+                    registrar_evento_aprendizaje_global(
+                        rutas, entidad, "Guía Programas IA", nombre_nuevo_prog,
+                        {"procedimientos_generados": len(nuevos_procs)}
                     )
                     st.success(f"Programa '{nombre_nuevo_prog}' autollenado con IA y guardado en la base de datos.")
                     st.rerun()
@@ -701,6 +755,7 @@ def renderizar_aplicacion():
                 elif r["Cumple"] == "Pendiente":
                     df_chk.at[i, "Cumple"] = "CUMPLE (Verificado)"
             escribir_json(rutas["checklist_nobaci"], df_chk.to_dict(orient="records"))
+            registrar_evento_aprendizaje_global(rutas, entidad, "Checklist NOBACI", "Verificación automática ejecutada")
             st.success("Checklist NOBACI evaluado y autoguardado.")
 
         df_chk_edit = st.data_editor(
@@ -739,6 +794,7 @@ def renderizar_aplicacion():
                     banco_hallazgos.append(item_banco)
                     nuevos += 1
             escribir_json(rutas["banco_hallazgos"], banco_hallazgos)
+            registrar_evento_aprendizaje_global(rutas, entidad, "Banco Histórico Hallazgos", f"{nuevos} nuevos hallazgos guardados")
             st.success(f"{nuevos} hallazgo(s) incorporados al Banco Histórico Reutilizable.")
 
         if banco_hallazgos:
@@ -916,15 +972,10 @@ def renderizar_aplicacion():
         st.subheader("7. Desarrollador Interno Autónomo IA, Mejora Continua y Papelera Forense")
 
         ruta_apr = os.path.join(os.path.dirname(rutas["auditorias"]), "mejora_continua_ia.json")
-        if os.path.exists(ruta_apr):
-            try:
-                with open(ruta_apr, "r", encoding="utf-8") as f:
-                    bitacora_mejora = json.load(f)
-                if bitacora_mejora:
-                    st.markdown("#### Bitácora Autónoma de Mejora Continua y Aprendizaje del Sistema")
-                    st.dataframe(pd.DataFrame(bitacora_mejora), use_container_width=True)
-            except Exception:
-                pass
+        bitacora_mejora = leer_json(ruta_apr, [])
+        if bitacora_mejora:
+            st.markdown("#### Bitácora Autónoma de Mejora Continua y Aprendizaje del Sistema")
+            st.dataframe(pd.DataFrame(bitacora_mejora), use_container_width=True)
 
         titulo_obj = st.text_input("Nombre del Nuevo Módulo IA:")
         objetivo_txt = st.text_area("Objetivo funcional o normativo para generar y validar en línea:")
