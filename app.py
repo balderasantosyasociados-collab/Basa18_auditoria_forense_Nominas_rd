@@ -37,7 +37,10 @@ for mod, pkg in [
         importlib.import_module(mod)
     except ImportError:
         instalar_silencioso(pkg)
-
+from extractor_datos_publicos_rd import (
+    descargar_recurso_publico_resiliente,
+    buscar_datasets_datos_abiertos_rd,
+)
 try:
     from fpdf import FPDF
     FPDF_DISPONIBLE = True
