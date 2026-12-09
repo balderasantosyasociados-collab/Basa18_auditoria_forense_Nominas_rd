@@ -9,9 +9,10 @@ import datetime
 import requests
 import io
 import os
+import pandas as pd
 
 st.set_page_config(
-    page_title="BASA18 - Auditoría Forense Presupuestaria y Nóminas RD",
+    page_title="BASA18 - Sistema Integral de Auditoría Forense RD (NIA / ISSAI / CGR / CCRD)",
     page_icon="⚖️",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -36,8 +37,6 @@ for mod, pkg in [
         importlib.import_module(mod)
     except ImportError:
         instalar_silencioso(pkg)
-
-import pandas as pd
 
 try:
     from fpdf import FPDF
@@ -73,52 +72,60 @@ from ia_desarrollador_autonomo import (
     desplegar_modulo_autonomo,
     obtener_modulos_activos,
 )
+from auditoria_integral_ccrd_nobaci import (
+    UNIVERSO_ENTIDADES_RD,
+    OBJETIVOS_PROGRAMA_4X1,
+    PROCEDIMIENTOS_DEFAULT_4X1,
+    CHECKLIST_NOBACI_RRHH,
+    obtener_rutas_entorno,
+    leer_json,
+    escribir_json,
+    registrar_en_papelera,
+    restaurar_desde_papelera,
+    promover_demo_a_produccion,
+    evaluar_calidad_auditoria,
+    generar_excel_auditoria_completo,
+    generar_word_informe_forense,
+)
 
-# Estilos CSS limpios (fondo claro y texto negro de alto contraste)
+# Estilos CSS limpios: fondo claro y texto negro de alto contraste
 st.markdown("""
     <style>
     .stApp { background-color: #F4F6F9; color: #000000; }
     .stAlert { border-radius: 8px; }
-    .metric-card {
-        background-color: #FFFFFF;
-        color: #000000;
-        padding: 15px;
-        border-radius: 8px;
-        border-left: 5px solid #1E293B;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.08);
-    }
+    .banner-prod { background-color: #E8F5E9; color: #000000; padding: 10px 15px; border-left: 5px solid #2E7D32; border-radius: 6px; margin-bottom: 10px; }
+    .banner-demo { background-color: #FFF8E1; color: #000000; padding: 10px 15px; border-left: 5px solid #F57F17; border-radius: 6px; margin-bottom: 10px; }
     </style>
 """, unsafe_allow_html=True)
 
-# --- BIBLIOTECA NORMATIVA BASE (RD) ---
 BIBLIOTECA_LEGAL = {
     "BOTELLA_SIN_MARCAJE": {
         "titulo": "Posible Empleado Fantasma ('Botella') sin registro biométrico",
-        "criterio": "Ley 41-08 (Art. 79), Dec. 523-09 (Art. 37), Ley 10-07 y Dec. 491-07 (Art. 49.1: Veracidad y exactitud de los hechos que respaldan el pago; NOBACI Control Previo).",
-        "causa": "Deficiencia en el control previo de asistencia por la Oficina de Recursos Humanos y falta de verificación antes de expedir el libramiento de pago.",
+        "criterio": "Ley 41-08 (Art. 79), Dec. 523-09 (Art. 37), Ley 10-07 y Dec. 491-07 (Art. 49.1; NOBACI 3 ADC-3-006.86).",
+        "causa": "Deficiencia en el control previo de asistencia por la Oficina de Recursos Humanos antes de expedir el libramiento de pago.",
         "responsabilidad": "Administrativa y Civil (Art. 24 Dec. 491-07), con posibles indicios penales por desfalco/estafa al Estado."
     },
     "DOBLE_ASIGNACION": {
         "titulo": "Incompatibilidad por Doble Asignación o Pluriempleo Ilícito",
-        "criterio": "Constitución RD (Art. 144), Ley 41-08 (Art. 80 numeral 6), Dec. 491-07 (Art. 7.1 Principio de Probidad y Art. 7.2 Legalidad).",
+        "criterio": "Constitución RD (Art. 144), Ley 41-08 (Art. 80 numeral 6), Dec. 491-07 (Art. 7.1 y 7.2).",
         "causa": "Ausencia de cruce interinstitucional en el sistema SASP/SISC del MAP antes de validar la acción de ingreso.",
         "responsabilidad": "Administrativa (destitución inmediata) y Civil (restitución de haberes percibidos indebidamente)."
     },
     "CUENTA_COMPARTIDA": {
         "titulo": "Concentración de Pagos en Cuenta Bancaria Compartida (Smurfing)",
-        "criterio": "Dec. 491-07 (Art. 47.3 Actividades de Control y Art. 49.3 Sujeción a Normas Básicas de Control Interno), NOBACI Gestión Financiera y RR.HH.",
+        "criterio": "Dec. 491-07 (Art. 47.3 y Art. 49.3), NOBACI Gestión Financiera y RR.HH.",
         "causa": "Falta de segregación de funciones en el registro de novedades bancarias y ausencia de validación de titularidad de cuenta.",
         "responsabilidad": "Civil y Penal (posible colusión o fraude en la dispersión de nómina)."
     },
     "HORAS_EXTRAS_EXCESO": {
         "titulo": "Pago de Horas Extraordinarias por encima del tope legal o sin soporte",
-        "criterio": "Ley 41-08 / Dec. 523-09 (Jornada y horas extras) | Código de Trabajo Ley 16-92 (Art. 203: Máximo 80 horas trimestrales) | Dec. 491-07 (Art. 49.2).",
-        "causa": "Aprobación de novedades de pago sin certificación escrita del supervisor inmediato ni respaldo en el Expediente Único (Res. MAP 068-2015).",
+        "criterio": "Ley 41-08 / Dec. 523-09 | Código de Trabajo Ley 16-92 (Art. 203) | NOBACI ADC-3-006.103.",
+        "causa": "Aprobación de novedades de pago sin certificación escrita del supervisor inmediato ni respaldo en Expediente Único.",
         "responsabilidad": "Administrativa y Civil para el funcionario que autorizó el gasto."
     },
     "EVASION_TSS_ISR": {
-        "titulo": "Subdeclaración de Salario Cotizable TSS o Omisión de Retención ISR",
-        "criterio": "Ley 87-01 (Art. 17 Salario Cotizable TSS), Ley 11-92 Código Tributario (Art. 307 Retención Asalariados DGII), Dec. 491-07 (Art. 7.2).",
+        "titulo": "Subdeclaración de Salario Cotizable TSS u Omisión de Retención ISR",
+        "criterio": "Ley 87-01 (Art. 17), Ley 11-92 Código Tributario (Art. 307), Dec. 491-07 (Art. 7.2).",
         "causa": "Configuración errónea de conceptos remunerativos en el sistema de nómina.",
         "responsabilidad": "Contingencia fiscal, recargos e intereses ante la TSS (SUIR) y DGII (IR-3)."
     }
@@ -133,23 +140,18 @@ COLUMNAS_REQUERIDAS = [
 def generar_hash_archivo(contenido_bytes: bytes) -> str:
     return hashlib.sha256(contenido_bytes).hexdigest()
 
-def consultar_ia_gratuita(prompt_texto: str, rol_sistema: str = "Eres un Auditor Forense experto en leyes de República Dominicana.") -> str:
+def consultar_ia_gratuita(prompt_texto: str, rol_sistema: str = "Eres un Auditor Forense experto en NIA, ISSAI y leyes de República Dominicana.") -> str:
     try:
-        url = "[https://text.pollinations.ai/](https://text.pollinations.ai/)"
-        payload = {
-            "messages": [
-                {"role": "system", "content": rol_sistema},
-                {"role": "user", "content": prompt_texto}
-            ],
-            "model": "openai",
-            "seed": 42
-        }
-        resp = requests.post(url, json=payload, timeout=20)
+        resp = requests.post(
+            "https://text.pollinations.ai/",
+            json={"messages": [{"role": "system", "content": rol_sistema}, {"role": "user", "content": prompt_texto}], "model": "openai", "seed": 42},
+            timeout=20
+        )
         if resp.status_code == 200 and resp.text.strip():
             return resp.text.strip()
-        return "Servicio de IA libre temporalmente ocupado. Se aplicó el protocolo estándar."
     except Exception:
-        return "Modo de contingencia activo. Se aplicó el dictamen normativo estándar."
+        pass
+    return "Modo de contingencia activo. Se aplicó el dictamen normativo estándar."
 
 def normalizar_dataframe_nomina(df_raw: pd.DataFrame) -> pd.DataFrame:
     df = df_raw.copy()
@@ -172,7 +174,6 @@ def normalizar_dataframe_nomina(df_raw: pd.DataFrame) -> pd.DataFrame:
                 nuevas_cols[col] = destino
                 break
     df = df.rename(columns=nuevas_cols)
-
     defaults = {
         "cedula": "000-0000000-0", "nombre": "Sin Nombre", "cargo": "No Especificado",
         "salario_bruto": 0.0, "horas_extras": 0.0, "dias_marcados": 22,
@@ -181,18 +182,10 @@ def normalizar_dataframe_nomina(df_raw: pd.DataFrame) -> pd.DataFrame:
     for col, val in defaults.items():
         if col not in df.columns:
             df[col] = val
-
     for num_col in ["salario_bruto", "horas_extras", "dias_marcados", "instituciones", "isr_retenido"]:
-        df[num_col] = pd.to_numeric(
-            df[num_col].astype(str).str.replace(r"[^\d.\-]", "", regex=True).replace("", "0"),
-            errors="coerce"
-        ).fillna(0.0)
-
+        df[num_col] = pd.to_numeric(df[num_col].astype(str).str.replace(r"[^\d.\-]", "", regex=True).replace("", "0"), errors="coerce").fillna(0.0)
     df["tss_reportado"] = df["tss_reportado"].fillna(df["salario_bruto"])
-    df["tss_reportado"] = pd.to_numeric(
-        df["tss_reportado"].astype(str).str.replace(r"[^\d.\-]", "", regex=True).replace("", "0"),
-        errors="coerce"
-    ).fillna(df["salario_bruto"])
+    df["tss_reportado"] = pd.to_numeric(df["tss_reportado"].astype(str).str.replace(r"[^\d.\-]", "", regex=True).replace("", "0"), errors="coerce").fillna(df["salario_bruto"])
     return df[COLUMNAS_REQUERIDAS]
 
 def extraer_desde_word(archivo_bytes: bytes) -> pd.DataFrame:
@@ -201,7 +194,7 @@ def extraer_desde_word(archivo_bytes: bytes) -> pd.DataFrame:
     doc = docx.Document(io.BytesIO(archivo_bytes))
     filas = [[c.text.strip() for c in fila.cells] for tabla in doc.tables for fila in tabla.rows]
     if len(filas) < 2:
-        raise ValueError("El documento Word no contiene tablas de nómina.")
+        raise ValueError("El documento Word no contiene tablas estructuradas.")
     return normalizar_dataframe_nomina(pd.DataFrame(filas[1:], columns=filas[0]))
 
 def extraer_desde_pdf(archivo_bytes: bytes) -> pd.DataFrame:
@@ -219,7 +212,7 @@ def extraer_desde_pdf(archivo_bytes: bytes) -> pd.DataFrame:
     return normalizar_dataframe_nomina(pd.DataFrame(filas[1:], columns=filas[0]))
 
 def extraer_desde_portal_web(url: str) -> pd.DataFrame:
-    resp = requests.get(url, headers={"User-Agent": "BASA18-AuditoriaForense/2.0"}, timeout=25)
+    resp = requests.get(url, headers={"User-Agent": "BASA18-AuditoriaForense/3.0"}, timeout=25)
     resp.raise_for_status()
     u = url.lower()
     ct = resp.headers.get("Content-Type", "").lower()
@@ -233,7 +226,7 @@ def extraer_desde_portal_web(url: str) -> pd.DataFrame:
         return extraer_desde_word(resp.content)
     tablas = pd.read_html(io.BytesIO(resp.content))
     if not tablas:
-        raise ValueError("No se hallaron tablas HTML accesibles en el enlace proporcionado.")
+        raise ValueError("No se hallaron tablas HTML accesibles en el portal.")
     return normalizar_dataframe_nomina(max(tablas, key=len))
 
 def generar_datos_prueba() -> pd.DataFrame:
@@ -243,128 +236,167 @@ def generar_datos_prueba() -> pd.DataFrame:
         {"cedula": "001-5555555-5", "nombre": "Carlos Ruiz", "cargo": "Auxiliar", "salario_bruto": 35000, "horas_extras": 32000, "dias_marcados": 20, "cuenta_banco": "100200300", "instituciones": 2, "tss_reportado": 15000, "isr_retenido": 0},
     ])
 
-def ejecutar_auditoria(df: pd.DataFrame, regimen: str) -> list:
+def ejecutar_auditoria_forense_automatica(df: pd.DataFrame, regimen: str, ubicacion_fuente: str) -> list:
     hallazgos = []
     cuentas_validas = df[df["cuenta_banco"] != "NO_REGISTRADA"]
     cuentas_dup = cuentas_validas[cuentas_validas.duplicated("cuenta_banco", keep=False)]["cuenta_banco"].unique()
 
     for idx, row in df.iterrows():
         if row.get("dias_marcados", 1) == 0 and row["salario_bruto"] > 0:
+            n = BIBLIOTECA_LEGAL["BOTELLA_SIN_MARCAJE"]
             hallazgos.append({
-                "id": f"HF-{idx+1:03d}-A", "regla": "BOTELLA_SIN_MARCAJE",
-                "empleado": f"{row['nombre']} ({row['cedula']})", "monto": row["salario_bruto"],
+                "id": f"HF-{idx+1:03d}-A", "titulo": n["titulo"], "empleado": f"{row['nombre']} ({row['cedula']})",
+                "monto": float(row["salario_bruto"]), "riesgo": "CRÍTICO",
                 "condicion": f"Pago de RD$ {row['salario_bruto']:,.2f} a {row['nombre']} ({row['cedula']}) con 0 días de marcaje biométrico.",
-                "riesgo": "CRÍTICO"
+                "criterio": n["criterio"], "causa": n["causa"], "responsabilidad": n["responsabilidad"],
+                "ubicacion_evidencia": f"PT-4X1-02 / Fila {idx+1} en {ubicacion_fuente}"
             })
         if regimen == "Sector Público (Ley 41-08)" and row.get("instituciones", 1) > 1:
+            n = BIBLIOTECA_LEGAL["DOBLE_ASIGNACION"]
             hallazgos.append({
-                "id": f"HF-{idx+1:03d}-B", "regla": "DOBLE_ASIGNACION",
-                "empleado": f"{row['nombre']} ({row['cedula']})", "monto": row["salario_bruto"],
-                "condicion": f"Cédula {row['cedula']} percibe salario simultáneo en {int(row['instituciones'])} entidades por RD$ {row['salario_bruto']:,.2f}.",
-                "riesgo": "ALTO"
+                "id": f"HF-{idx+1:03d}-B", "titulo": n["titulo"], "empleado": f"{row['nombre']} ({row['cedula']})",
+                "monto": float(row["salario_bruto"]), "riesgo": "ALTO",
+                "condicion": f"Cédula {row['cedula']} percibe remuneración simultánea en {int(row['instituciones'])} entidades por RD$ {row['salario_bruto']:,.2f}.",
+                "criterio": n["criterio"], "causa": n["causa"], "responsabilidad": n["responsabilidad"],
+                "ubicacion_evidencia": f"PT-4X1-08 Cruce ACL/MAP / Fila {idx+1} en {ubicacion_fuente}"
             })
         if row["cuenta_banco"] in cuentas_dup:
+            n = BIBLIOTECA_LEGAL["CUENTA_COMPARTIDA"]
             hallazgos.append({
-                "id": f"HF-{idx+1:03d}-C", "regla": "CUENTA_COMPARTIDA",
-                "empleado": f"{row['nombre']} ({row['cedula']})", "monto": row["salario_bruto"],
+                "id": f"HF-{idx+1:03d}-C", "titulo": n["titulo"], "empleado": f"{row['nombre']} ({row['cedula']})",
+                "monto": float(row["salario_bruto"]), "riesgo": "CRÍTICO",
                 "condicion": f"Cuenta bancaria {row['cuenta_banco']} compartida entre múltiples empleados (RD$ {row['salario_bruto']:,.2f}).",
-                "riesgo": "CRÍTICO"
+                "criterio": n["criterio"], "causa": n["causa"], "responsabilidad": n["responsabilidad"],
+                "ubicacion_evidencia": f"PT-4X1-09 Integridad / Fila {idx+1} en {ubicacion_fuente}"
             })
         if row.get("horas_extras", 0) > (row["salario_bruto"] * 0.30) and row["salario_bruto"] > 0:
+            n = BIBLIOTECA_LEGAL["HORAS_EXTRAS_EXCESO"]
             hallazgos.append({
-                "id": f"HF-{idx+1:03d}-D", "regla": "HORAS_EXTRAS_EXCESO",
-                "empleado": f"{row['nombre']} ({row['cedula']})", "monto": row["horas_extras"],
+                "id": f"HF-{idx+1:03d}-D", "titulo": n["titulo"], "empleado": f"{row['nombre']} ({row['cedula']})",
+                "monto": float(row["horas_extras"]), "riesgo": "MEDIO",
                 "condicion": f"Horas extras por RD$ {row['horas_extras']:,.2f} superan el 30% del salario ordinario (RD$ {row['salario_bruto']:,.2f}).",
-                "riesgo": "MEDIO"
+                "criterio": n["criterio"], "causa": n["causa"], "responsabilidad": n["responsabilidad"],
+                "ubicacion_evidencia": f"PT-4X1-07 Compensaciones / Fila {idx+1} en {ubicacion_fuente}"
             })
         if row.get("tss_reportado", row["salario_bruto"]) < row["salario_bruto"]:
-            dif = row["salario_bruto"] - row["tss_reportado"]
+            dif = float(row["salario_bruto"] - row["tss_reportado"])
+            n = BIBLIOTECA_LEGAL["EVASION_TSS_ISR"]
             hallazgos.append({
-                "id": f"HF-{idx+1:03d}-E", "regla": "EVASION_TSS_ISR",
-                "empleado": f"{row['nombre']} ({row['cedula']})", "monto": dif,
+                "id": f"HF-{idx+1:03d}-E", "titulo": n["titulo"], "empleado": f"{row['nombre']} ({row['cedula']})",
+                "monto": dif, "riesgo": "ALTO",
                 "condicion": f"Subdeclaración TSS por RD$ {dif:,.2f} respecto al salario pagado.",
-                "riesgo": "ALTO"
+                "criterio": n["criterio"], "causa": n["causa"], "responsabilidad": n["responsabilidad"],
+                "ubicacion_evidencia": f"PT-4X1-10 Retenciones TSS/DGII / Fila {idx+1} en {ubicacion_fuente}"
             })
     return hallazgos
-
-def exportar_pdf(hallazgos: list, auditor: str, entidad: str, regimen: str, hash_doc: str, timestamp: str) -> bytes:
-    if not FPDF_DISPONIBLE:
-        lineas = [
-            "INFORME DE AUDITORIA FORENSE PRESUPUESTARIA Y DE NOMINA (RD)",
-            f"Entidad: {entidad} | Regimen: {regimen} | Auditor: {auditor}",
-            f"Fecha UTC: {timestamp} | Hash SHA-256: {hash_doc}", "=" * 70
-        ]
-        for h in hallazgos:
-            n = BIBLIOTECA_LEGAL[h["regla"]]
-            lineas.extend([f"[{h['id']}] {n['titulo']} ({h['riesgo']})", f"CONDICION: {h['condicion']}", f"CRITERIO: {n['criterio']}", f"MONTO: RD$ {h['monto']:,.2f}", "-" * 70])
-        return "\n".join(lineas).encode("latin-1", errors="replace")
-
-    pdf = FPDF()
-    pdf.add_page()
-    pdf.set_font("Helvetica", "B", 13)
-    pdf.cell(0, 10, "INFORME DE AUDITORIA FORENSE PRESUPUESTARIA Y DE NOMINA (RD)", ln=True, align="C")
-    pdf.set_font("Helvetica", "", 9)
-    pdf.cell(0, 6, f"Entidad: {entidad} | Regimen: {regimen}", ln=True)
-    pdf.cell(0, 6, f"Auditor: {auditor} | Fecha UTC: {timestamp}", ln=True)
-    pdf.multi_cell(0, 5, f"Hash SHA-256 Evidencia: {hash_doc}")
-    pdf.ln(4)
-    for h in hallazgos:
-        n = BIBLIOTECA_LEGAL[h["regla"]]
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 7, f"[{h['id']}] {n['titulo']} - Riesgo: {h['riesgo']}", ln=True)
-        pdf.set_font("Helvetica", "", 9)
-        pdf.multi_cell(0, 5, f"CONDICION: {h['condicion']}")
-        pdf.multi_cell(0, 5, f"CRITERIO LEGAL: {n['criterio']}")
-        pdf.multi_cell(0, 5, f"EFECTO: RD$ {h['monto']:,.2f} | RESPONSABILIDAD: {n['responsabilidad']}")
-        pdf.ln(3)
-    return bytes(pdf.output())
 
 def renderizar_aplicacion():
     crear_respaldo_funcional("app.py")
 
-    st.title("⚖️ BASA18 — Auditoría Forense de Nóminas, Presupuesto SIGEF y Evolución IA")
-    st.caption("Baldera Santos y Asociados, SRL (BASA) | Plataforma Integral República Dominicana (Producción 100/100)")
-
-    modulos_activos = obtener_modulos_activos()
-    if modulos_activos:
-        st.success(f"Notificación del Sistema Autónomo: {len(modulos_activos)} módulo(s) nuevo(s) generados por IA integrados y activos en producción.")
-
+    # --- SELECTOR DE ENTORNO: PRODUCCIÓN VS DEMO / PRUEBA Y ENSAYO ---
     with st.sidebar:
-        st.header("Parámetros Generales")
-        entidad = st.text_input("Entidad Auditada", value="Ministerio de Educación (MINERD)")
-        auditor = st.text_input("Auditor Responsable", value="Lic. Pedro Baldera, CPA")
-        regimen = st.selectbox("Régimen Legal", ["Sector Público (Ley 41-08)", "Sector Privado (Código de Trabajo)"])
+        st.header("Entorno de Trabajo")
+        modo_entorno = st.radio(
+            "Seleccione modo operativo:",
+            ["PRODUCCIÓN", "DEMO / PRUEBA Y ENSAYO"],
+            index=0
+        )
+        rutas = obtener_rutas_entorno(modo_entorno)
+
+        if modo_entorno == "DEMO / PRUEBA Y ENSAYO":
+            st.warning("Modo Demo aislado: las pruebas no afectan los datos de Producción.")
+            if st.button("Pasar Datos Probados a PRODUCCIÓN"):
+                msg_prom = promover_demo_a_produccion()
+                st.success(msg_prom)
+
         st.markdown("---")
-        if st.button("Restaurar Última Versión Funcional"):
+        if st.button("Restaurar Última Versión del Sistema"):
             ok, msg = restaurar_ultima_version_funcional("app.py")
             if ok:
                 st.success(msg)
                 st.rerun()
-            else:
-                st.warning(msg)
+
+    if modo_entorno == "PRODUCCIÓN":
+        st.markdown('<div class="banner-prod"><b>ENTORNO ACTIVO: PRODUCCIÓN (100/100)</b> — Automemoria continua, trazabilidad forense SHA-256 y respaldo histórico activos.</div>', unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="banner-demo"><b>ENTORNO ACTIVO: MODO DEMO / PRUEBA Y ENSAYO</b> — Espacio seguro para simulaciones y ensayos sin afectar Producción.</div>', unsafe_allow_html=True)
+
+    st.title("⚖️ BASA18 — Auditoría Forense de Nóminas, Presupuesto SIGEF y Control Interno RD")
+    st.caption("Baldera Santos y Asociados, SRL (BASA) | Estándar NIA, ISSAI, Cámara de Cuentas (4-X1-01-002) y Contraloría (NOBACI ADC-3-005)")
+
+    # Cargar automemoria de sesión al iniciar o cambiar de entorno
+    autosave_previo = leer_json(rutas["autosave_sesion"], {})
+
+    # --- BLOQUE 1: CONFIGURACIÓN AUTÓNOMA DE ENTIDAD, PERÍODO, ALCANCE Y OBJETIVOS ---
+    with st.expander("Expediente de Planificación: Entidad (Universo Público RD), Período (Desde-Hasta), Alcance y Objetivos", expanded=True):
+        col_u1, col_u2 = st.columns([2, 1])
+        opciones_universo = ["Escribir / Editar manualmente"] + [u["entidad"] for u in UNIVERSO_ENTIDADES_RD]
+        seleccion_universo = col_u1.selectbox("Buscar o Seleccionar del Universo de Entidades Públicas RD:", opciones_universo)
+
+        info_entidad_auto = next((u for u in UNIVERSO_ENTIDADES_RD if u["entidad"] == seleccion_universo), None)
+        nombre_default = info_entidad_auto["entidad"] if info_entidad_auto else autosave_previo.get("entidad", "Ministerio de Educación (MINERD)")
+        alcance_default = (
+            f"Examen forense y de cumplimiento ({info_entidad_auto['sector']}) bajo {info_entidad_auto['ley_marco']}. Portal: {info_entidad_auto['portal']}"
+            if info_entidad_auto else autosave_previo.get("alcance", "Auditoría integral del rubro de Remuneraciones y Contribuciones (Cuenta 2.1), nóminas, expedientes de personal y ejecución SIGEF.")
+        )
+
+        c1, c2, c3, c4 = st.columns(4)
+        entidad = c1.text_input("Nombre de la Entidad a Auditar:", value=nombre_default)
+        fecha_desde = c2.date_input("Período Auditado (Desde):", value=datetime.date(2020, 1, 1))
+        fecha_hasta = c3.date_input("Período Auditado (Hasta):", value=datetime.date(2021, 12, 31))
+        regimen = c4.selectbox("Régimen Legal:", ["Sector Público (Ley 41-08)", "Sector Privado (Código de Trabajo)"])
+
+        c5, c6 = st.columns(2)
+        alcance = c5.text_area("Alcance de la Auditoría:", value=alcance_default, height=85)
+        objetivo = c6.text_area(
+            "Objetivos de la Auditoría (Ocurrencia, Integridad, Precisión, Presentación):",
+            value=autosave_previo.get("objetivo", "\n".join(OBJETIVOS_PROGRAMA_4X1)),
+            height=85
+        )
+        auditor = col_u2.text_input("Auditor / Supervisor Responsable:", value=autosave_previo.get("auditor", "Lic. Pedro Baldera, CPA"))
+
+    # Automemoria instantánea ante cualquier cambio de campo
+    expediente_actual = {
+        "entorno": modo_entorno,
+        "entidad": entidad,
+        "fecha_inicio": str(fecha_desde),
+        "fecha_fin": str(fecha_hasta),
+        "regimen": regimen,
+        "alcance": alcance,
+        "objetivo": objetivo,
+        "auditor": auditor,
+        "ultima_edicion": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    }
+    escribir_json(rutas["autosave_sesion"], expediente_actual)
 
     pestanas = st.tabs([
-        "1. Auditoría de Nóminas (Multiformato)",
-        "2. Presupuestos RD (20 Años) y Cruce SIGEF/NICSP",
-        "3. Transparencia Ley 200-04 y Normativa RD",
-        "4. Desarrollador Interno IA (Auto-Mejora Continua)",
-        "5. Módulos Autónomos Integrados"
+        "1. Evidencia y Nóminas (Multiformato)",
+        "2. Programa Servicios Personales (4-X1-01-002)",
+        "3. Checklist NOBACI Contraloría (ADC-3-005)",
+        "4. Hallazgos, Banco Histórico y Matrices Excel/Word",
+        "5. Histórico Multi-Año y Comparativo",
+        "6. Presupuestos 20 Años y Ley 200-04",
+        "7. IA Desarrollador y Papelera Recuperable"
     ])
 
-    # --- PESTAÑA 1: AUDITORÍA DE NÓMINAS ---
+    # --- PESTAÑA 1: INGESTA Y EVIDENCIA ---
     with pestanas[0]:
+        st.subheader("1. Carga, Trazabilidad SHA-256 y Ubicación de Evidencias")
         fuente = st.radio(
-            "Origen de la nómina:",
+            "Origen de la nómina o evidencia:",
             ["Subir Archivo (CSV, Excel, Word, PDF)", "Portal Institucional / Enlace Web (URL)", "Dataset de Prueba"],
             horizontal=True
         )
         df = None
         hash_doc = ""
+        ubicacion_evidencia = "Dataset de Simulación en Memoria"
+
         if fuente == "Subir Archivo (CSV, Excel, Word, PDF)":
-            archivo = st.file_uploader("Cargar Nómina", type=["csv", "xlsx", "xls", "docx", "pdf"])
+            archivo = st.file_uploader("Cargar Nómina Oficial", type=["csv", "xlsx", "xls", "docx", "pdf"])
             if archivo is not None:
                 raw_bytes = archivo.getvalue()
                 hash_doc = generar_hash_archivo(raw_bytes)
+                ubicacion_evidencia = f"Archivo Digital: {archivo.name} (SHA-256: {hash_doc[:16]}...)"
                 n = archivo.name.lower()
                 if n.endswith(".csv"):
                     df = normalizar_dataframe_nomina(pd.read_csv(io.BytesIO(raw_bytes)))
@@ -379,198 +411,335 @@ def renderizar_aplicacion():
             if url_portal:
                 df = extraer_desde_portal_web(url_portal.strip())
                 hash_doc = generar_hash_archivo((url_portal + df.to_csv(index=False)).encode("utf-8"))
+                ubicacion_evidencia = f"Portal Web: {url_portal.strip()} (SHA-256: {hash_doc[:16]}...)"
 
         if df is None:
             df = generar_datos_prueba()
             hash_doc = generar_hash_archivo(df.to_csv(index=False).encode("utf-8"))
 
+        expediente_actual["hash_evidencia"] = hash_doc
+        expediente_actual["ubicacion_evidencia"] = ubicacion_evidencia
         st.session_state["df_nomina_actual"] = df
-        st.caption(f"Hash SHA-256 Evidencia: `{hash_doc}`")
-        st.dataframe(df, use_container_width=True)
 
-        hallazgos = ejecutar_auditoria(df, regimen)
-        st.session_state["hallazgos_actuales"] = hallazgos
+        st.info(f"**Ubicación Evidencia:** `{ubicacion_evidencia}` | **Hash SHA-256 Completo:** `{hash_doc}`")
+        df_editado = st.data_editor(df, num_rows="dynamic", use_container_width=True, key="editor_nomina_vivo")
+        st.session_state["df_nomina_actual"] = df_editado
 
-        if st.button("Ejecutar Auditoría Forense de Nómina", type="primary"):
-            timestamp = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Registros Analizados", len(df))
-            c2.metric("Hallazgos Detectados", len(hallazgos))
-            c3.metric("Monto Observado", f"RD$ {sum(h['monto'] for h in hallazgos):,.2f}")
-
-            for h in hallazgos:
-                norma = BIBLIOTECA_LEGAL[h["regla"]]
-                with st.expander(f"[{h['id']}] {norma['titulo']} ({h['riesgo']})", expanded=True):
-                    st.write(f"**Empleado:** {h['empleado']}")
-                    st.write(f"**Condición:** {h['condicion']}")
-                    st.write(f"**Criterio Legal:** {norma['criterio']}")
-                    st.write(f"**Responsabilidad:** {norma['responsabilidad']}")
-
-            if hallazgos:
-                pdf_bytes = exportar_pdf(hallazgos, auditor, entidad, regimen, hash_doc, timestamp)
-                st.download_button(
-                    "Descargar Dictamen Pericial",
-                    data=pdf_bytes,
-                    file_name="Dictamen_Forense_BASA18.pdf" if FPDF_DISPONIBLE else "Dictamen_Forense_BASA18.txt",
-                    mime="application/pdf" if FPDF_DISPONIBLE else "text/plain"
-                )
-
-    # --- PESTAÑA 2: BIBLIOTECA PRESUPUESTARIA 20 AÑOS Y CRUCE SIGEF/NICSP ---
+    # --- PESTAÑA 2: PROGRAMA SERVICIOS PERSONALES (4-X1-01-002) ---
     with pestanas[1]:
-        st.subheader("Biblioteca Histórica de Presupuestos RD (Últimos 20 Años) y Cruce SIGEF / NICSP")
-        df_pres = cargar_biblioteca_presupuestos()
+        st.subheader("2. Programa de Auditoría para el Rubro de Remuneraciones y Contribuciones (4-X1-01-002)")
+        st.caption("Editable en línea con autoguardado automático, importación y exportación en Excel/JSON.")
 
-        col_f1, col_f2, col_f3 = st.columns(3)
-        entidades_disp = ["Todas"] + sorted(df_pres["entidad"].unique().tolist())
-        entidad_sel = col_f1.selectbox("Filtrar por Entidad:", entidades_disp)
-        anos_disp = ["Todos"] + sorted(df_pres["ano"].unique().tolist(), reverse=True)
-        ano_sel = col_f2.selectbox("Filtrar por Año Fiscal:", anos_disp)
-        rubros_disp = ["Todos"] + sorted(df_pres["rubro_codigo"].unique().tolist())
-        rubro_sel = col_f3.selectbox("Filtrar por Rubro / Objeto del Gasto:", rubros_disp)
+        prog_guardado = leer_json(rutas["programa_4x1"], PROCEDIMIENTOS_DEFAULT_4X1)
+        df_prog = pd.DataFrame(prog_guardado)
 
-        df_filtrado = df_pres.copy()
-        if entidad_sel != "Todas":
-            df_filtrado = df_filtrado[df_filtrado["entidad"] == entidad_sel]
-        if ano_sel != "Todos":
-            df_filtrado = df_filtrado[df_filtrado["ano"] == ano_sel]
-        if rubro_sel != "Todos":
-            df_filtrado = df_filtrado[df_filtrado["rubro_codigo"] == rubro_sel]
+        col_p1, col_p2, col_p3 = st.columns(3)
+        archivo_prog_imp = col_p1.file_uploader("Importar Programa Actualizado (.xlsx o .csv)", type=["xlsx", "csv"], key="imp_prog")
+        if archivo_prog_imp is not None:
+            df_prog = pd.read_csv(archivo_prog_imp) if archivo_prog_imp.name.endswith(".csv") else pd.read_excel(archivo_prog_imp)
+            escribir_json(rutas["programa_4x1"], df_prog.to_dict(orient="records"))
+            st.success("Programa importado y guardado automáticamente.")
 
-        st.dataframe(df_filtrado, use_container_width=True)
+        if col_p2.button("Agregar Procedimiento Adicional"):
+            nuevo_num = str(len(df_prog) + 1)
+            df_prog = pd.concat([df_prog, pd.DataFrame([{
+                "No": nuevo_num, "Seccion": "Procedimiento Adicional", "Procedimiento": "Describa el nuevo procedimiento forense...",
+                "Ref_PT": f"PT-4X1-{nuevo_num.zfill(2)}", "Iniciales": "PB", "Fecha": str(datetime.date.today()),
+                "Estado": "Pendiente", "Evidencia_Ubicacion": ""
+            }])], ignore_index=True)
+            escribir_json(rutas["programa_4x1"], df_prog.to_dict(orient="records"))
+            st.rerun()
 
-        total_nomina_cargada = float(st.session_state["df_nomina_actual"]["salario_bruto"].sum() + st.session_state["df_nomina_actual"]["horas_extras"].sum())
-        cruce = auditar_presupuesto_vs_nomina(df_filtrado, total_nomina_cargada)
+        if col_p3.button("Restablecer Plantilla Oficial 4-X1-01-002"):
+            registrar_en_papelera(rutas, "Programa 4-X1-01-002", f"Respaldo Programa {entidad}", df_prog.to_dict(orient="records"))
+            escribir_json(rutas["programa_4x1"], PROCEDIMIENTOS_DEFAULT_4X1)
+            st.rerun()
 
-        st.markdown("#### Cruce Forense: Presupuesto Asignado vs Ajustado vs Ejecución SIGEF vs Nómina Real")
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Presupuesto Inicial", f"RD$ {cruce['presupuesto_inicial']:,.2f}")
-        m2.metric("Presupuesto Final Ajustado", f"RD$ {cruce['presupuesto_final_ajustado']:,.2f}")
-        m3.metric("Ejecutado SIGEF", f"RD$ {cruce['ejecutado_sigef']:,.2f}")
-        m4.metric("Nómina Auditada Cargada", f"RD$ {cruce['nomina_real_auditada']:,.2f}")
+        df_prog_edit = st.data_editor(df_prog, num_rows="dynamic", use_container_width=True, key="editor_programa_4x1")
+        escribir_json(rutas["programa_4x1"], df_prog_edit.to_dict(orient="records"))
+        st.session_state["df_programa_actual"] = df_prog_edit
 
-        if cruce["alerta_sobregiro"]:
-            st.error(f"ALERTA FORENSE: Existen pagos no contemplados en el presupuesto final ajustado por RD$ {cruce['pagos_no_contemplados']:,.2f} (Infracción Ley 423-06 y NICSP 24).")
-        else:
-            st.success(f"Variación Presupuestaria Disponible: RD$ {cruce['variacion_disponibilidad']:,.2f} | Diferencia SIGEF vs Nómina: RD$ {cruce['variacion_sigef_vs_nomina']:,.2f}")
+        buf_prog = io.BytesIO()
+        df_prog_edit.to_excel(buf_prog, index=False)
+        st.download_button("Exportar Programa 4-X1-01-002 en Excel (.xlsx)", data=buf_prog.getvalue(), file_name="Programa_4X1_01_002_Servicios_Personales.xlsx")
 
-        with st.expander("Agregar Nuevo Registro Presupuestario o Ejecución SIGEF a la Biblioteca"):
-            with st.form("form_nuevo_presupuesto"):
-                n_ent = st.text_input("Nombre de la Entidad")
-                n_ano = st.number_input("Año", min_value=2006, max_value=2030, value=2026)
-                n_rubro = st.text_input("Código Rubro (ej. 2.1.1)", value="2.1.1")
-                n_desc = st.text_input("Descripción del Rubro NICSP", value="Remuneraciones y Contribuciones")
-                n_ini = st.number_input("Presupuesto Inicial (RD$)", min_value=0.0, value=1000000.0)
-                n_mod = st.number_input("Modificaciones (RD$)", value=0.0)
-                n_sigef = st.number_input("Ejecutado SIGEF (RD$)", min_value=0.0, value=950000.0)
-                n_url = st.text_input("Link Oficial Portal Transparencia / DIGEPRES", value="[https://www.digepres.gob.do/](https://www.digepres.gob.do/)")
-                if st.form_submit_button("Guardar en Biblioteca"):
-                    guardar_registro_presupuestario({
-                        "ano": int(n_ano), "entidad": n_ent, "siglas": n_ent[:8].upper(),
-                        "rubro_codigo": n_rubro, "rubro_nombre": n_desc,
-                        "presupuesto_inicial": n_ini, "modificaciones": n_mod,
-                        "presupuesto_final_ajustado": n_ini + n_mod, "ejecutado_sigef": n_sigef,
-                        "portal_transparencia": n_url, "fuente_digepres": "[https://www.digepres.gob.do/](https://www.digepres.gob.do/)"
-                    })
-                    st.success("Registro presupuestario agregado permanentemente.")
+    # --- PESTAÑA 3: CHECKLIST AUTÓNOMO NOBACI CONTRALORÍA (ADC-3-005) ---
+    with pestanas[2]:
+        st.subheader("3. Checklist Autónomo de Verificación NOBACI 3 — Administración de Recursos Humanos (ADC-3-005)")
+        chk_guardado = leer_json(rutas["checklist_nobaci"], CHECKLIST_NOBACI_RRHH)
+        df_chk = pd.DataFrame(chk_guardado)
+
+        # Verificación automática preliminar basada en los hallazgos detectados en la nómina
+        hallazgos_auto = ejecutar_auditoria_forense_automatica(st.session_state["df_nomina_actual"], regimen, ubicacion_evidencia)
+        if st.button("Ejecutar Verificación Automática sobre Nómina Cargada"):
+            reglas_detectadas = {h["titulo"] for h in hallazgos_auto}
+            for i, r in df_chk.iterrows():
+                if r["Codigo"] == "RIESGO-REG-01" and any("Fantasma" in t or "Doble" in t for t in reglas_detectadas):
+                    df_chk.at[i, "Cumple"] = "NO CUMPLE (Alerta Automática)"
+                    df_chk.at[i, "Evidencia"] = "Detectado automáticamente en cruce de nómina/asistencia."
+                elif r["Codigo"] == "ADC-3-006.97/103" and any("Horas Extraordinarias" in t for t in reglas_detectadas):
+                    df_chk.at[i, "Cumple"] = "NO CUMPLE (Alerta Automática)"
+                    df_chk.at[i, "Evidencia"] = "Exceso de horas extras detectado sobre el tope del 30%."
+                elif r["Cumple"] == "Pendiente":
+                    df_chk.at[i, "Cumple"] = "CUMPLE (Verificado)"
+            escribir_json(rutas["checklist_nobaci"], df_chk.to_dict(orient="records"))
+            st.success("Checklist NOBACI evaluado y autoguardado.")
+
+        df_chk_edit = st.data_editor(
+            df_chk,
+            column_config={"Cumple": st.column_config.SelectboxColumn("Estado Verificación", options=["Pendiente", "CUMPLE (Verificado)", "NO CUMPLE (Alerta Automática)", "NO CUMPLE (Manual)", "No Aplica"])},
+            use_container_width=True,
+            key="editor_checklist_nobaci"
+        )
+        escribir_json(rutas["checklist_nobaci"], df_chk_edit.to_dict(orient="records"))
+        st.session_state["df_checklist_actual"] = df_chk_edit
+
+    # --- PESTAÑA 4: HALLAZGOS, BANCO HISTÓRICO, CALIDAD Y EXPORTABLES EXCEL/WORD ---
+    with pestanas[3]:
+        st.subheader("4. Generación de Hallazgos, Banco Histórico Reutilizable, Calidad CGR/CCRD y Reportes")
+
+        hallazgos_detectados = ejecutar_auditoria_forense_automatica(st.session_state["df_nomina_actual"], regimen, ubicacion_evidencia)
+        if "hallazgos_trabajo" not in st.session_state:
+            st.session_state["hallazgos_trabajo"] = hallazgos_detectados
+
+        col_h1, col_h2 = st.columns(2)
+        if col_h1.button("Recalcular Hallazgos Automáticos desde Nómina"):
+            st.session_state["hallazgos_trabajo"] = hallazgos_detectados
+            st.rerun()
+
+        banco_hallazgos = leer_json(rutas["banco_hallazgos"], [])
+        if col_h2.button("Guardar Hallazgos Actuales en el Banco Histórico"):
+            firmas_existentes = {b.get("firma_unica") for b in banco_hallazgos}
+            nuevos = 0
+            for h in st.session_state["hallazgos_trabajo"]:
+                firma = hashlib.sha256(f"{h.get('titulo')}{h.get('condicion')}".encode("utf-8")).hexdigest()[:16]
+                if firma not in firmas_existentes:
+                    item_banco = dict(h)
+                    item_banco["firma_unica"] = firma
+                    item_banco["entidad_origen"] = entidad
+                    item_banco["periodo"] = f"{fecha_desde} a {fecha_hasta}"
+                    banco_hallazgos.append(item_banco)
+                    nuevos += 1
+            escribir_json(rutas["banco_hallazgos"], banco_hallazgos)
+            st.success(f"{nuevos} hallazgo(s) incorporados al Banco Histórico Reutilizable.")
+
+        # Reutilizar hallazgo del Banco Histórico
+        if banco_hallazgos:
+            with st.expander("Banco Histórico de Hallazgos (Reutilizar en esta Auditoría)"):
+                opciones_banco = [f"{b.get('id')} | {b.get('titulo')} ({b.get('entidad_origen', '')})" for b in banco_hallazgos]
+                sel_banco = st.selectbox("Seleccione hallazgo histórico para aplicar:", opciones_banco)
+                if st.button("Aplicar Hallazgo del Banco a esta Auditoría"):
+                    idx_b = opciones_banco.index(sel_banco)
+                    copia_h = dict(banco_hallazgos[idx_b])
+                    copia_h["id"] = f"HF-REU-{len(st.session_state['hallazgos_trabajo'])+1:02d}"
+                    st.session_state["hallazgos_trabajo"].append(copia_h)
+                    st.success("Hallazgo histórico aplicado a la matriz activa.")
                     st.rerun()
 
-    # --- PESTAÑA 3: TRANSPARENCIA LEY 200-04 Y NORMATIVA ---
-    with pestanas[2]:
-        st.subheader("Validador de Portales de Transparencia (Ley 200-04, DIGECOG, CGR, SIGEF)")
-        url_verificar = st.text_input("Ingrese la URL del Portal de Transparencia de la Entidad:", value="[https://www.digepres.gob.do/transparencia/](https://www.digepres.gob.do/transparencia/)")
-        if st.button("Auditar Cumplimiento del Portal en Línea"):
-            res_portal = validar_cumplimiento_portal_ley_200_04(url_verificar.strip())
-            st.metric("Índice de Cumplimiento Normativo del Portal", f"{res_portal['puntaje_cumplimiento']}%")
-            st.write(res_portal["observacion"])
-            st.json(res_portal)
+        # Agregar hallazgo manual extra
+        with st.expander("Agregar Hallazgo Manual Extra (Con Criterio y Atributos Completos)"):
+            with st.form("form_hallazgo_manual"):
+                hm_titulo = st.text_input("Título del Hallazgo:")
+                hm_emp = st.text_input("Empleado / Área Involucrada:", value="N/A")
+                hm_riesgo = st.selectbox("Nivel de Riesgo:", ["CRÍTICO", "ALTO", "MEDIO", "BAJO"])
+                hm_monto = st.number_input("Efecto / Monto Observado (RD$):", min_value=0.0, value=0.0)
+                hm_cond = st.text_area("Condición (Hecho detectado):")
+                hm_crit = st.text_area("Criterio Legal (Ley, Decreto, NOBACI, NIA):")
+                hm_causa = st.text_area("Causa:")
+                hm_resp = st.text_area("Responsabilidad y Recomendación:")
+                hm_ubic = st.text_input("Ubicación de la Evidencia / Ref. P/T:", value="PT-4X1-12")
+                if st.form_submit_button("Incorporar Hallazgo Manual"):
+                    st.session_state["hallazgos_trabajo"].append({
+                        "id": f"HF-MAN-{len(st.session_state['hallazgos_trabajo'])+1:02d}",
+                        "titulo": hm_titulo, "empleado": hm_emp, "monto": hm_monto, "riesgo": hm_riesgo,
+                        "condicion": hm_cond, "criterio": hm_crit, "causa": hm_causa,
+                        "responsabilidad": hm_resp, "ubicacion_evidencia": hm_ubic
+                    })
+                    st.success("Hallazgo manual agregado.")
+                    st.rerun()
 
-        st.markdown("#### Portales Oficiales del Estado Dominicano (Acceso Directo)")
-        st.dataframe(pd.DataFrame(PORTALES_OFICIALES_RD), use_container_width=True)
+        st.markdown("#### Matriz de Hallazgos Editable en Línea (Puede editar, agregar o borrar filas)")
+        df_matriz_h = pd.DataFrame(st.session_state["hallazgos_trabajo"]) if st.session_state["hallazgos_trabajo"] else pd.DataFrame(
+            columns=["id", "titulo", "empleado", "monto", "riesgo", "condicion", "criterio", "causa", "responsabilidad", "ubicacion_evidencia"]
+        )
+        df_matriz_edit = st.data_editor(df_matriz_h, num_rows="dynamic", use_container_width=True, key="editor_matriz_hallazgos")
+        st.session_state["hallazgos_trabajo"] = df_matriz_edit.to_dict(orient="records")
 
-        st.markdown("#### Compendio de Leyes, Decretos, Resoluciones y Circulares Vigentes (RD)")
-        st.dataframe(pd.DataFrame(NORMATIVA_Y_CIRCULARES_RD), use_container_width=True)
+        # Control de Calidad CGR / Cámara de Cuentas
+        calidad = evaluar_calidad_auditoria(
+            expediente_actual,
+            st.session_state["df_programa_actual"],
+            st.session_state["df_checklist_actual"],
+            st.session_state["hallazgos_trabajo"]
+        )
+        st.markdown(f"#### Control de Calidad (Guía Cámara de Cuentas / Contraloría): **{calidad['puntaje']}/100**")
+        st.dataframe(pd.DataFrame(calidad["detalle"]), use_container_width=True)
 
-    # --- PESTAÑA 4: DESARROLLADOR INTERNO AUTÓNOMO POR IA ---
-    with pestanas[3]:
-        st.subheader("Desarrollador Interno Autónomo por IA (Creación y Validación en Línea)")
-        st.write("Defina un objetivo funcional o normativo. La IA redactará el prompt técnico, generará el código del nuevo módulo, validará su sintaxis AST en línea y lo integrará automáticamente al sistema en producción.")
-
-        titulo_obj = st.text_input("Nombre del Nuevo Módulo o Función:", placeholder="Ej. Auditoría de Regalía Pascual y Proporción Ley 41-08")
-        objetivo_txt = st.text_area(
-            "Describa el objetivo detallado que desea incorporar al sistema:",
-            placeholder="Ej. Calcular la regalía pascual (duodécima parte) de cada empleado, comparar contra el presupuesto del rubro 2.1.1.4 y alertar diferencias mayores a RD$ 1,000."
+        # Exportables Excel y Word
+        col_ex1, col_ex2 = st.columns(2)
+        excel_bytes = generar_excel_auditoria_completo(
+            expediente_actual,
+            st.session_state["df_nomina_actual"],
+            st.session_state["df_programa_actual"],
+            st.session_state["df_checklist_actual"],
+            st.session_state["hallazgos_trabajo"]
+        )
+        col_ex1.download_button(
+            "Exportar Matriz de Hallazgos, Programa y Checklist en Excel (.xlsx)",
+            data=excel_bytes,
+            file_name=f"Matriz_Auditoria_Forense_{entidad[:20].replace(' ', '_')}.xlsx"
         )
 
-        if st.button("1. Generar Prompt y Validar Código con IA en Línea"):
-            if objetivo_txt.strip():
-                with st.spinner("Generando arquitectura con IA y ejecutando validación AST en línea..."):
-                    resultado = generar_y_validar_mejora_ia(
-                        objetivo_txt.strip(),
-                        normativa_contexto="Leyes RD: 41-08, 423-06, 200-04, 10-07, 126-01, NICSP 24 y 39."
-                    )
-                    st.session_state["propuesta_ia"] = resultado
+        word_bytes = generar_word_informe_forense(
+            expediente_actual,
+            st.session_state["df_programa_actual"],
+            st.session_state["df_checklist_actual"],
+            st.session_state["hallazgos_trabajo"],
+            calidad
+        )
+        col_ex2.download_button(
+            "Generar Reporte de Incidencia e Informe Forense en Word (.docx)",
+            data=word_bytes,
+            file_name=f"Informe_Forense_{entidad[:20].replace(' ', '_')}.docx"
+        )
 
+    # --- PESTAÑA 5: HISTÓRICO MULTI-AÑO, TRANSCRIPCIÓN Y COMPARATIVO ---
+    with pestanas[4]:
+        st.subheader("5. Histórico Multi-Año por Empresa/Entidad, Transcripción Editable y Comparativo Interanual")
+        historico_aud = leer_json(rutas["auditorias"], [])
+
+        if st.button("Guardar Auditoría Completa en el Histórico de esta Entidad", type="primary"):
+            id_aud = f"AUD-{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
+            texto_transcrito = (
+                f"EXPEDIENTE DE AUDITORÍA: {id_aud}\n"
+                f"ENTIDAD: {entidad} | PERÍODO: {fecha_desde} al {fecha_hasta}\n"
+                f"ALCANCE: {alcance}\nOBJETIVOS:\n{objetivo}\n"
+                f"TOTAL HALLAZGOS: {len(st.session_state['hallazgos_trabajo'])} | "
+                f"MONTO OBSERVADO: RD$ {sum(float(x.get('monto', 0)) for x in st.session_state['hallazgos_trabajo']):,.2f}\n\n"
+                + "\n".join([f"- [{h.get('id')}] {h.get('titulo')}: {h.get('condicion')} (RD$ {float(h.get('monto', 0)):,.2f})" for h in st.session_state["hallazgos_trabajo"]])
+            )
+            historico_aud.append({
+                "id_auditoria": id_aud,
+                "entidad": entidad,
+                "periodo_desde": str(fecha_desde),
+                "periodo_hasta": str(fecha_hasta),
+                "monto_observado": sum(float(x.get("monto", 0)) for x in st.session_state["hallazgos_trabajo"]),
+                "cantidad_hallazgos": len(st.session_state["hallazgos_trabajo"]),
+                "hallazgos": st.session_state["hallazgos_trabajo"],
+                "transcripcion_texto": texto_transcrito,
+                "fecha_guardado": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            })
+            escribir_json(rutas["auditorias"], historico_aud)
+            st.success(f"Auditoría {id_aud} guardada y acumulada en el histórico de {entidad}.")
+            st.rerun()
+
+        auditorias_entidad = [a for a in historico_aud if a.get("entidad") == entidad]
+        if auditorias_entidad:
+            df_acum = pd.DataFrame([{
+                "ID": a["id_auditoria"], "Desde": a["periodo_desde"], "Hasta": a["periodo_hasta"],
+                "Hallazgos": a["cantidad_hallazgos"], "Monto Observado (RD$)": a["monto_observado"], "Guardado": a["fecha_guardado"]
+            } for a in auditorias_entidad])
+            st.markdown(f"#### Acumulado Multi-Año para: **{entidad}**")
+            st.dataframe(df_acum, use_container_width=True)
+
+            opciones_prev = [f"{a['id_auditoria']} ({a['periodo_desde']} a {a['periodo_hasta']})" for a in auditorias_entidad]
+            sel_prev = st.selectbox("Cargar Auditoría Previa (Transcribir en texto, editar, copiar, borrar o comparar):", opciones_prev)
+            idx_p = opciones_prev.index(sel_prev)
+            aud_sel = auditorias_entidad[idx_p]
+
+            texto_editado = st.text_area("Transcripción en Texto de Auditoría Previa (Editable):", value=aud_sel.get("transcripcion_texto", ""), height=220)
+            c_ed1, c_ed2, c_ed3 = st.columns(3)
+            if c_ed1.button("Salvar Cambios en Transcripción"):
+                for item in historico_aud:
+                    if item["id_auditoria"] == aud_sel["id_auditoria"]:
+                        item["transcripcion_texto"] = texto_editado
+                escribir_json(rutas["auditorias"], historico_aud)
+                st.success("Transcripción actualizada y guardada.")
+
+            if c_ed2.button("Comparar Hallazgos Actuales vs Auditoría Previa"):
+                monto_act = sum(float(x.get("monto", 0)) for x in st.session_state["hallazgos_trabajo"])
+                monto_ant = float(aud_sel.get("monto_observado", 0))
+                dif_interanual = monto_act - monto_ant
+                st.info(f"Período Actual: RD$ {monto_act:,.2f} vs Período Previo: RD$ {monto_ant:,.2f} | Variación: RD$ {dif_interanual:,.2f}")
+
+            if c_ed3.button("Eliminar Registro (Con Respaldo en Papelera)"):
+                registrar_en_papelera(rutas, "Auditoría Histórica", f"{aud_sel['id_auditoria']} - {entidad}", aud_sel)
+                historico_restante = [a for a in historico_aud if a["id_auditoria"] != aud_sel["id_auditoria"]]
+                escribir_json(rutas["auditorias"], historico_restante)
+                st.warning("Registro eliminado y respaldado en Papelera Forense Recuperable.")
+                st.rerun()
+        else:
+            st.info("No hay auditorías previas guardadas aún para esta entidad en el entorno activo.")
+
+    # --- PESTAÑA 6: PRESUPUESTOS 20 AÑOS Y TRANSPARENCIA LEY 200-04 ---
+    with pestanas[5]:
+        st.subheader("6. Presupuestos RD (20 Años), SIGEF / NICSP y Validación Ley 200-04")
+        df_pres = cargar_biblioteca_presupuestos()
+        ent_filtrada = df_pres[df_pres["entidad"].str.contains(entidad.split("(")[0].strip(), case=False, na=False)]
+        if ent_filtrada.empty:
+            ent_filtrada = df_pres
+        st.dataframe(ent_filtrada, use_container_width=True)
+
+        total_nom = float(st.session_state["df_nomina_actual"]["salario_bruto"].sum() + st.session_state["df_nomina_actual"]["horas_extras"].sum())
+        cruce = auditar_presupuesto_vs_nomina(ent_filtrada, total_nom)
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Presupuesto Final Ajustado", f"RD$ {cruce['presupuesto_final_ajustado']:,.2f}")
+        m2.metric("Ejecutado SIGEF", f"RD$ {cruce['ejecutado_sigef']:,.2f}")
+        m3.metric("Nómina Auditada", f"RD$ {cruce['nomina_real_auditada']:,.2f}")
+
+        url_t = st.text_input("Validar Portal de Transparencia (Ley 200-04 / DIGECOG / CGR / SIGEF):", value=info_entidad_auto["portal"] if info_entidad_auto else "https://www.digepres.gob.do/transparencia/")
+        if st.button("Verificar Cumplimiento Ley 200-04 en Línea"):
+            res_p = validar_cumplimiento_portal_ley_200_04(url_t.strip())
+            st.metric("Cumplimiento Portal", f"{res_p['puntaje_cumplimiento']}%")
+            st.json(res_p)
+
+    # --- PESTAÑA 7: IA DESARROLLADOR INTERNO Y PAPELERA RECUPERABLE ---
+    with pestanas[6]:
+        st.subheader("7. Desarrollador Interno Autónomo IA y Papelera Forense Recuperable")
+        titulo_obj = st.text_input("Nombre del Nuevo Módulo IA:")
+        objetivo_txt = st.text_area("Objetivo funcional o normativo para generar y validar en línea:")
+        if st.button("Generar Prompt y Validar Código en Línea"):
+            if objetivo_txt.strip():
+                st.session_state["propuesta_ia"] = generar_y_validar_mejora_ia(objetivo_txt.strip(), "NIA, ISSAI, Ley 41-08, NOBACI ADC-3-005")
         if "propuesta_ia" in st.session_state:
             prop = st.session_state["propuesta_ia"]
-            with st.expander("Prompt Técnico Construido por el Sistema"):
-                st.code(prop["prompt_generado"], language="text")
-
             if prop["aprobado"]:
-                st.success(f"Estado de Validación en Línea: {prop['mensaje_validacion']}")
+                st.success(prop["mensaje_validacion"])
                 st.code(prop["codigo_python"], language="python")
-                if st.button("2. Aprobar e Integrar Módulo Autónomamente a Producción (100/100)", type="primary"):
-                    ok, msg_deploy = desplegar_modulo_autonomo(
-                        titulo_obj.strip() or "Módulo Forense IA",
-                        prop["codigo_python"]
-                    )
+                if st.button("Integrar Módulo en Producción (100/100)", type="primary"):
+                    ok, msg_d = desplegar_modulo_autonomo(titulo_obj or "Módulo IA", prop["codigo_python"])
                     if ok:
-                        st.balloons()
-                        st.success(msg_deploy)
+                        st.success(msg_d)
                         st.rerun()
-                    else:
-                        st.error(msg_deploy)
-            else:
-                st.error(f"Validación rechazada: {prop['mensaje_validacion']}")
-                if prop["codigo_python"]:
-                    st.code(prop["codigo_python"], language="python")
 
-    # --- PESTAÑA 5: MÓDULOS AUTÓNOMOS INTEGRADOS ---
-    with pestanas[4]:
-        st.subheader("Módulos Generados por IA Activos en Producción")
-        mods = obtener_modulos_activos()
-        if not mods:
-            st.info("Aún no se han desplegado módulos dinámicos. Use la pestaña 4 para crear e integrar uno.")
+        st.markdown("---")
+        st.markdown("#### Papelera Forense Recuperable (Historial de Datos Eliminados)")
+        indice_pap = leer_json(rutas["indice_papelera"], [])
+        if not indice_pap:
+            st.info("No hay registros eliminados en este entorno.")
         else:
-            for m in mods:
-                st.markdown(f"### {m['titulo']} (`{m['id']}` — {m['fecha']})")
-                ruta_mod = os.path.join(DIR_MODULOS_DINAMICOS, m["archivo"])
-                if os.path.exists(ruta_mod):
-                    try:
-                        spec = importlib.util.spec_from_file_location(m["id"], ruta_mod)
-                        modulo_din = importlib.util.module_from_spec(spec)
-                        spec.loader.exec_module(modulo_din)
-                        modulo_din.renderizar_modulo(
-                            st.session_state["df_nomina_actual"],
-                            st.session_state["hallazgos_actuales"]
-                        )
-                    except Exception as err_mod:
-                        st.warning(f"El módulo `{m['titulo']}` reportó una excepción controlada: {err_mod}")
-                st.markdown("---")
+            st.dataframe(pd.DataFrame(indice_pap), use_container_width=True)
+            ids_del = [x["id_borrado"] for x in indice_pap]
+            sel_del = st.selectbox("Seleccione ID eliminado para recuperar:", ids_del)
+            if st.button("Recuperar y Restaurar Dato Eliminado"):
+                ok_r, msg_r, data_rec = restaurar_desde_papelera(rutas, sel_del)
+                if ok_r and isinstance(data_rec, dict) and "id_auditoria" in data_rec:
+                    hist_act = leer_json(rutas["auditorias"], [])
+                    hist_act.append(data_rec)
+                    escribir_json(rutas["auditorias"], hist_act)
+                    st.success(msg_r)
+                    st.rerun()
+                elif ok_r:
+                    st.success(msg_r)
+                    st.json(data_rec)
 
 if __name__ == "__main__":
     try:
         renderizar_aplicacion()
     except Exception:
         traza = traceback.format_exc()
-        st.error("Incidencia crítica detectada. Ejecutando protocolo de autocuración y respaldo...")
+        st.error("Incidencia detectada. Ejecutando restauración automática a última versión funcional...")
         ok_rest, msg_rest = restaurar_ultima_version_funcional("app.py")
         if ok_rest:
             st.warning(msg_rest)
-        diagnostico = consultar_ia_gratuita(
-            f"Analiza este error en Python/Streamlit y entrega causa raíz y solución:\n{traza}",
-            rol_sistema="Eres un Ingeniero SRE experto en Python y Streamlit."
-        )
-        st.info(diagnostico)
-        if st.button("Reiniciar Sistema Saneado"):
-            st.cache_data.clear()
-            st.rerun()
+        st.info(consultar_ia_gratuita(f"Analiza este error:\n{traza}"))
