@@ -54,7 +54,10 @@ PORTALES_OFICIALES_RD = [
         "normativa_aplicable": "Ley 41-08 de Función Pública, Decreto 523-09, Res. MAP 068-2015"
     }
 ]
-
+from extractor_datos_publicos_rd import (
+    descargar_recurso_publico_resiliente,
+    buscar_datasets_datos_abiertos_rd,
+)
 NORMATIVA_Y_CIRCULARES_RD = [
     {"tipo": "Ley", "numero": "Ley 200-04", "titulo": "Ley General de Libre Acceso a la Información Pública", "ambito": "Transparencia activa, publicación obligatoria de nóminas y ejecución presupuestaria en portales institucionales."},
     {"tipo": "Ley", "numero": "Ley 423-06", "titulo": "Ley Orgánica de Presupuesto para el Sector Público", "ambito": "Formulación, modificaciones presupuestarias, transferencias entre partidas y cierre del ejercicio."},
