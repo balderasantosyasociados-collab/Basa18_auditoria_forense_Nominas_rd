@@ -8,3 +8,5 @@ python-docx
 pdfplumber
 beautifulsoup4
 lxml
+cloudscraper
+curl-cffi
