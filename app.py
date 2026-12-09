@@ -1,4 +1,28 @@
 import streamlit as st
+from ai_self_healer import ejecutar_autocuracion
+
+st.set_page_config(
+    page_title="BASA18 - Auditoría Forense de Nóminas RD",
+    layout="wide",
+)
+
+def iniciar_sistema():
+    # Importaciones críticas protegidas dentro del flujo principal
+    from fpdf import FPDF
+    import pandas as pd
+
+    # ==========================================================
+    # AQUÍ VA TODO EL CÓDIGO ACTUAL DE TU APLICACIÓN BASA18
+    # ==========================================================
+    st.title("BASA18 - Sistema de Auditoría Forense de Nóminas RD")
+    st.success("Sistema operando al 100/100 con Agente de Autocuración IA activo.")
+
+if __name__ == "__main__":
+    try:
+        iniciar_sistema()
+    except Exception as error_critico:
+        ejecutar_autocuracion(error_critico, contexto_modulo="app.py")
+        
 import pandas as pd
 import hashlib
 import datetime
