@@ -215,6 +215,36 @@ def extraer_desde_pdf(archivo_bytes: bytes) -> pd.DataFrame:
     return normalizar_dataframe_nomina(pd.DataFrame(filas[1:], columns=filas[0]))
 
 def extraer_desde_portal_web(url: str) -> pd.DataFrame:
+    contenido, ct, metodo = descargar_recurso_publico_resiliente(url)
+    st.caption(f"Conexión establecida mediante: **{metodo}**")
+    u = url.lower()
+    ct_l = ct.lower()
+
+    if u.endswith(".csv") or "text/csv" in ct_l:
+        return normalizar_dataframe_nomina(pd.read_csv(io.BytesIO(contenido)))
+    if u.endswith((".xlsx", ".xls")) or "spreadsheet" in ct_l or "excel" in ct_l:
+        return normalizar_dataframe_nomina(pd.read_excel(io.BytesIO(contenido)))
+    if u.endswith(".pdf") or "application/pdf" in ct_l:
+        return extraer_desde_pdf(contenido)
+    if u.endswith(".docx") or "wordprocessingml" in ct_l:
+        return extraer_desde_word(contenido)
+
+    # Extraer tablas desde HTML o Markdown devuelto por el lector público
+    try:
+        tablas = pd.read_html(io.BytesIO(contenido))
+        if tablas:
+            return normalizar_dataframe_nomina(max(tablas, key=len))
+    except Exception:
+        pass
+
+    # Parseo de tablas en formato Markdown (Nivel 4)
+    lineas_tabla = [l for l in contenido.decode("utf-8", errors="ignore").splitlines() if "|" in l and "---" not in l]
+    if len(lineas_tabla) >= 2:
+        filas = [[c.strip() for c in l.strip("|").split("|")] for l in lineas_tabla]
+        return normalizar_dataframe_nomina(pd.DataFrame(filas[1:], columns=filas[0]))
+
+    raise ValueError("Se accedió al portal, pero la página no contiene una tabla de nómina estructurada directamente en esa URL.")
+    -> pd.DataFrame:
     resp = requests.get(url, headers={"User-Agent": "BASA18-AuditoriaForense/3.0"}, timeout=25)
     resp.raise_for_status()
     u = url.lower()
@@ -415,7 +445,31 @@ def renderizar_aplicacion():
                 df = extraer_desde_portal_web(url_portal.strip())
                 hash_doc = generar_hash_archivo((url_portal + df.to_csv(index=False)).encode("utf-8"))
                 ubicacion_evidencia = f"Portal Web: {url_portal.strip()} (SHA-256: {hash_doc[:16]}...)"
+elif fuente == "Portal Institucional / Enlace Web (URL)":
+            st.markdown("**Opción A — Búsqueda Autónoma en Datos Abiertos RD (`datos.gob.do` sin bloqueo 403):**")
+            col_b1, col_b2 = st.columns([3, 1])
+            termino_busqueda = col_b1.text_input("Buscar nómina o ejecución presupuestaria por institución:", value=f"nomina {entidad.split('(')[0].strip()}")
+            if col_b2.button("Buscar Datasets Públicos"):
+                st.session_state["resultados_datos_abiertos"] = buscar_datasets_datos_abiertos_rd(termino_busqueda)
 
+            if "resultados_datos_abiertos" in st.session_state and not st.session_state["resultados_datos_abiertos"].empty:
+                df_da = st.session_state["resultados_datos_abiertos"]
+                st.dataframe(df_da, use_container_width=True)
+                opciones_da = [f"{r['Institucion']} — {r['Recurso']} ({r['Formato']})" for _, r in df_da.iterrows()]
+                sel_da = st.selectbox("Seleccione recurso oficial encontrado para auditar:", opciones_da)
+                if st.button("Cargar Recurso Oficial Seleccionado"):
+                    url_elegida = df_da.iloc[opciones_da.index(sel_da)]["URL_Directa"]
+                    df = extraer_desde_portal_web(url_elegida)
+                    hash_doc = generar_hash_archivo((url_elegida + df.to_csv(index=False)).encode("utf-8"))
+                    ubicacion_evidencia = f"Datos Abiertos RD: {url_elegida} (SHA-256: {hash_doc[:16]}...)"
+
+            st.markdown("**Opción B — Enlace Directo de Portal Institucional:**")
+            url_portal = st.text_input("Pegue el enlace directo (.csv, .xlsx, .pdf, .docx o página de transparencia):")
+            if url_portal:
+                df = extraer_desde_portal_web(url_portal.strip())
+                hash_doc = generar_hash_archivo((url_portal + df.to_csv(index=False)).encode("utf-8"))
+                ubicacion_evidencia = f"Portal Web: {url_portal.strip()} (SHA-256: {hash_doc[:16]}...)"
+                
         if df is None:
             df = generar_datos_prueba()
             hash_doc = generar_hash_archivo(df.to_csv(index=False).encode("utf-8"))
