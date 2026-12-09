@@ -31,16 +31,14 @@ def instalar_silencioso(paquete_pip: str):
 for mod, pkg in [
     ("fpdf", "fpdf2"), ("pandas", "pandas"), ("openpyxl", "openpyxl"),
     ("docx", "python-docx"), ("pdfplumber", "pdfplumber"),
-    ("bs4", "beautifulsoup4"), ("lxml", "lxml")
+    ("bs4", "beautifulsoup4"), ("lxml", "lxml"),
+    ("cloudscraper", "cloudscraper"), ("curl_cffi", "curl-cffi")
 ]:
     try:
         importlib.import_module(mod)
     except ImportError:
         instalar_silencioso(pkg)
-from extractor_datos_publicos_rd import (
-    descargar_recurso_publico_resiliente,
-    buscar_datasets_datos_abiertos_rd,
-)
+
 try:
     from fpdf import FPDF
     FPDF_DISPONIBLE = True
@@ -58,6 +56,15 @@ try:
     PDFPLUMBER_DISPONIBLE = True
 except ImportError:
     PDFPLUMBER_DISPONIBLE = False
+
+try:
+    from extractor_datos_publicos_rd import (
+        descargar_recurso_publico_resiliente,
+        buscar_datasets_datos_abiertos_rd,
+    )
+    EXTRACTOR_PUBLICO_OK = True
+except ImportError:
+    EXTRACTOR_PUBLICO_OK = False
 
 from presupuesto_normativa_rd import (
     PORTALES_OFICIALES_RD,
@@ -215,8 +222,19 @@ def extraer_desde_pdf(archivo_bytes: bytes) -> pd.DataFrame:
     return normalizar_dataframe_nomina(pd.DataFrame(filas[1:], columns=filas[0]))
 
 def extraer_desde_portal_web(url: str) -> pd.DataFrame:
-    contenido, ct, metodo = descargar_recurso_publico_resiliente(url)
-    st.caption(f"Conexión establecida mediante: **{metodo}**")
+    if EXTRACTOR_PUBLICO_OK:
+        contenido, ct, metodo = descargar_recurso_publico_resiliente(url)
+        st.caption(f"Conexión establecida mediante: **{metodo}**")
+    else:
+        resp = requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36"},
+            timeout=25
+        )
+        resp.raise_for_status()
+        contenido = resp.content
+        ct = resp.headers.get("Content-Type", "")
+
     u = url.lower()
     ct_l = ct.lower()
 
@@ -229,7 +247,6 @@ def extraer_desde_portal_web(url: str) -> pd.DataFrame:
     if u.endswith(".docx") or "wordprocessingml" in ct_l:
         return extraer_desde_word(contenido)
 
-    # Extraer tablas desde HTML o Markdown devuelto por el lector público
     try:
         tablas = pd.read_html(io.BytesIO(contenido))
         if tablas:
@@ -237,30 +254,12 @@ def extraer_desde_portal_web(url: str) -> pd.DataFrame:
     except Exception:
         pass
 
-    # Parseo de tablas en formato Markdown (Nivel 4)
     lineas_tabla = [l for l in contenido.decode("utf-8", errors="ignore").splitlines() if "|" in l and "---" not in l]
     if len(lineas_tabla) >= 2:
         filas = [[c.strip() for c in l.strip("|").split("|")] for l in lineas_tabla]
         return normalizar_dataframe_nomina(pd.DataFrame(filas[1:], columns=filas[0]))
 
     raise ValueError("Se accedió al portal, pero la página no contiene una tabla de nómina estructurada directamente en esa URL.")
-    -> pd.DataFrame:
-    resp = requests.get(url, headers={"User-Agent": "BASA18-AuditoriaForense/3.0"}, timeout=25)
-    resp.raise_for_status()
-    u = url.lower()
-    ct = resp.headers.get("Content-Type", "").lower()
-    if u.endswith(".csv") or "text/csv" in ct:
-        return normalizar_dataframe_nomina(pd.read_csv(io.BytesIO(resp.content)))
-    if u.endswith((".xlsx", ".xls")) or "spreadsheet" in ct or "excel" in ct:
-        return normalizar_dataframe_nomina(pd.read_excel(io.BytesIO(resp.content)))
-    if u.endswith(".pdf") or "application/pdf" in ct:
-        return extraer_desde_pdf(resp.content)
-    if u.endswith(".docx") or "wordprocessingml" in ct:
-        return extraer_desde_word(resp.content)
-    tablas = pd.read_html(io.BytesIO(resp.content))
-    if not tablas:
-        raise ValueError("No se hallaron tablas HTML accesibles en el portal.")
-    return normalizar_dataframe_nomina(max(tablas, key=len))
 
 def generar_datos_prueba() -> pd.DataFrame:
     return pd.DataFrame([
@@ -357,7 +356,6 @@ def renderizar_aplicacion():
     st.title("⚖️ BASA18 — Auditoría Forense de Nóminas, Presupuesto SIGEF y Control Interno RD")
     st.caption("Baldera Santos y Asociados, SRL (BASA) | Estándar NIA, ISSAI, Cámara de Cuentas (4-X1-01-002) y Contraloría (NOBACI ADC-3-005)")
 
-    # Cargar automemoria de sesión al iniciar o cambiar de entorno
     autosave_previo = leer_json(rutas["autosave_sesion"], {})
 
     # --- BLOQUE 1: CONFIGURACIÓN AUTÓNOMA DE ENTIDAD, PERÍODO, ALCANCE Y OBJETIVOS ---
@@ -388,7 +386,6 @@ def renderizar_aplicacion():
         )
         auditor = col_u2.text_input("Auditor / Supervisor Responsable:", value=autosave_previo.get("auditor", "Lic. Pedro Baldera, CPA"))
 
-    # Automemoria instantánea ante cualquier cambio de campo
     expediente_actual = {
         "entorno": modo_entorno,
         "entidad": entidad,
@@ -439,29 +436,25 @@ def renderizar_aplicacion():
                     df = extraer_desde_word(raw_bytes)
                 elif n.endswith(".pdf"):
                     df = extraer_desde_pdf(raw_bytes)
-        elif fuente == "Portal Institucional / Enlace Web (URL)":
-            url_portal = st.text_input("Enlace directo a nómina pública (.csv, .xlsx, .pdf, .docx o tabla web):")
-            if url_portal:
-                df = extraer_desde_portal_web(url_portal.strip())
-                hash_doc = generar_hash_archivo((url_portal + df.to_csv(index=False)).encode("utf-8"))
-                ubicacion_evidencia = f"Portal Web: {url_portal.strip()} (SHA-256: {hash_doc[:16]}...)"
-elif fuente == "Portal Institucional / Enlace Web (URL)":
-            st.markdown("**Opción A — Búsqueda Autónoma en Datos Abiertos RD (`datos.gob.do` sin bloqueo 403):**")
-            col_b1, col_b2 = st.columns([3, 1])
-            termino_busqueda = col_b1.text_input("Buscar nómina o ejecución presupuestaria por institución:", value=f"nomina {entidad.split('(')[0].strip()}")
-            if col_b2.button("Buscar Datasets Públicos"):
-                st.session_state["resultados_datos_abiertos"] = buscar_datasets_datos_abiertos_rd(termino_busqueda)
 
-            if "resultados_datos_abiertos" in st.session_state and not st.session_state["resultados_datos_abiertos"].empty:
-                df_da = st.session_state["resultados_datos_abiertos"]
-                st.dataframe(df_da, use_container_width=True)
-                opciones_da = [f"{r['Institucion']} — {r['Recurso']} ({r['Formato']})" for _, r in df_da.iterrows()]
-                sel_da = st.selectbox("Seleccione recurso oficial encontrado para auditar:", opciones_da)
-                if st.button("Cargar Recurso Oficial Seleccionado"):
-                    url_elegida = df_da.iloc[opciones_da.index(sel_da)]["URL_Directa"]
-                    df = extraer_desde_portal_web(url_elegida)
-                    hash_doc = generar_hash_archivo((url_elegida + df.to_csv(index=False)).encode("utf-8"))
-                    ubicacion_evidencia = f"Datos Abiertos RD: {url_elegida} (SHA-256: {hash_doc[:16]}...)"
+        elif fuente == "Portal Institucional / Enlace Web (URL)":
+            if EXTRACTOR_PUBLICO_OK:
+                st.markdown("**Opción A — Búsqueda Autónoma en Datos Abiertos RD (`datos.gob.do` sin bloqueo 403):**")
+                col_b1, col_b2 = st.columns([3, 1])
+                termino_busqueda = col_b1.text_input("Buscar nómina o ejecución presupuestaria por institución:", value=f"nomina {entidad.split('(')[0].strip()}")
+                if col_b2.button("Buscar Datasets Públicos"):
+                    st.session_state["resultados_datos_abiertos"] = buscar_datasets_datos_abiertos_rd(termino_busqueda)
+
+                if "resultados_datos_abiertos" in st.session_state and not st.session_state["resultados_datos_abiertos"].empty:
+                    df_da = st.session_state["resultados_datos_abiertos"]
+                    st.dataframe(df_da, use_container_width=True)
+                    opciones_da = [f"{r['Institucion']} — {r['Recurso']} ({r['Formato']})" for _, r in df_da.iterrows()]
+                    sel_da = st.selectbox("Seleccione recurso oficial encontrado para auditar:", opciones_da)
+                    if st.button("Cargar Recurso Oficial Seleccionado"):
+                        url_elegida = df_da.iloc[opciones_da.index(sel_da)]["URL_Directa"]
+                        df = extraer_desde_portal_web(url_elegida)
+                        hash_doc = generar_hash_archivo((url_elegida + df.to_csv(index=False)).encode("utf-8"))
+                        ubicacion_evidencia = f"Datos Abiertos RD: {url_elegida} (SHA-256: {hash_doc[:16]}...)"
 
             st.markdown("**Opción B — Enlace Directo de Portal Institucional:**")
             url_portal = st.text_input("Pegue el enlace directo (.csv, .xlsx, .pdf, .docx o página de transparencia):")
@@ -469,7 +462,7 @@ elif fuente == "Portal Institucional / Enlace Web (URL)":
                 df = extraer_desde_portal_web(url_portal.strip())
                 hash_doc = generar_hash_archivo((url_portal + df.to_csv(index=False)).encode("utf-8"))
                 ubicacion_evidencia = f"Portal Web: {url_portal.strip()} (SHA-256: {hash_doc[:16]}...)"
-                
+
         if df is None:
             df = generar_datos_prueba()
             hash_doc = generar_hash_archivo(df.to_csv(index=False).encode("utf-8"))
@@ -526,7 +519,6 @@ elif fuente == "Portal Institucional / Enlace Web (URL)":
         chk_guardado = leer_json(rutas["checklist_nobaci"], CHECKLIST_NOBACI_RRHH)
         df_chk = pd.DataFrame(chk_guardado)
 
-        # Verificación automática preliminar basada en los hallazgos detectados en la nómina
         hallazgos_auto = ejecutar_auditoria_forense_automatica(st.session_state["df_nomina_actual"], regimen, ubicacion_evidencia)
         if st.button("Ejecutar Verificación Automática sobre Nómina Cargada"):
             reglas_detectadas = {h["titulo"] for h in hallazgos_auto}
@@ -580,7 +572,6 @@ elif fuente == "Portal Institucional / Enlace Web (URL)":
             escribir_json(rutas["banco_hallazgos"], banco_hallazgos)
             st.success(f"{nuevos} hallazgo(s) incorporados al Banco Histórico Reutilizable.")
 
-        # Reutilizar hallazgo del Banco Histórico
         if banco_hallazgos:
             with st.expander("Banco Histórico de Hallazgos (Reutilizar en esta Auditoría)"):
                 opciones_banco = [f"{b.get('id')} | {b.get('titulo')} ({b.get('entidad_origen', '')})" for b in banco_hallazgos]
@@ -593,7 +584,6 @@ elif fuente == "Portal Institucional / Enlace Web (URL)":
                     st.success("Hallazgo histórico aplicado a la matriz activa.")
                     st.rerun()
 
-        # Agregar hallazgo manual extra
         with st.expander("Agregar Hallazgo Manual Extra (Con Criterio y Atributos Completos)"):
             with st.form("form_hallazgo_manual"):
                 hm_titulo = st.text_input("Título del Hallazgo:")
@@ -622,7 +612,6 @@ elif fuente == "Portal Institucional / Enlace Web (URL)":
         df_matriz_edit = st.data_editor(df_matriz_h, num_rows="dynamic", use_container_width=True, key="editor_matriz_hallazgos")
         st.session_state["hallazgos_trabajo"] = df_matriz_edit.to_dict(orient="records")
 
-        # Control de Calidad CGR / Cámara de Cuentas
         calidad = evaluar_calidad_auditoria(
             expediente_actual,
             st.session_state["df_programa_actual"],
@@ -632,7 +621,6 @@ elif fuente == "Portal Institucional / Enlace Web (URL)":
         st.markdown(f"#### Control de Calidad (Guía Cámara de Cuentas / Contraloría): **{calidad['puntaje']}/100**")
         st.dataframe(pd.DataFrame(calidad["detalle"]), use_container_width=True)
 
-        # Exportables Excel y Word
         col_ex1, col_ex2 = st.columns(2)
         excel_bytes = generar_excel_auditoria_completo(
             expediente_actual,
