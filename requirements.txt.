@@ -1,12 +1,13 @@
 streamlit
 pandas
-numpy
 openpyxl
-fpdf2
-requests
 python-docx
 pdfplumber
 beautifulsoup4
 lxml
+requests
+Pillow
+pytesseract
+fpdf2
 cloudscraper
 curl-cffi
