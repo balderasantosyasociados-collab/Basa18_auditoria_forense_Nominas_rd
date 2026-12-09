@@ -66,6 +66,12 @@ try:
 except ImportError:
     EXTRACTOR_PUBLICO_OK = False
 
+try:
+    from portal_transparencia_oficial import renderizar_modulo_transparencia
+    PORTAL_TRANSPARENCIA_OK = True
+except Exception:
+    PORTAL_TRANSPARENCIA_OK = False
+
 from presupuesto_normativa_rd import (
     PORTALES_OFICIALES_RD,
     NORMATIVA_Y_CIRCULARES_RD,
@@ -325,8 +331,19 @@ def ejecutar_auditoria_forense_automatica(df: pd.DataFrame, regimen: str, ubicac
 def renderizar_aplicacion():
     crear_respaldo_funcional("app.py")
 
-    # --- SELECTOR DE ENTORNO: PRODUCCIÓN VS DEMO / PRUEBA Y ENSAYO ---
+    # --- SELECTOR DE MÓDULOS Y ENTORNO EN BARRA LATERAL ---
     with st.sidebar:
+        st.header("Módulos del Sistema BASA18")
+        opcion_modulo = st.radio(
+            "Seleccione vista principal:",
+            [
+                "Auditoría Integral CCRD / Nóminas",
+                "Espejo Oficial y Transparencia (Ley 200-04)",
+            ],
+            index=0
+        )
+
+        st.markdown("---")
         st.header("Entorno de Trabajo")
         modo_entorno = st.radio(
             "Seleccione modo operativo:",
@@ -352,6 +369,15 @@ def renderizar_aplicacion():
         st.markdown('<div class="banner-prod"><b>ENTORNO ACTIVO: PRODUCCIÓN (100/100)</b> — Automemoria continua, trazabilidad forense SHA-256 y respaldo histórico activos.</div>', unsafe_allow_html=True)
     else:
         st.markdown('<div class="banner-demo"><b>ENTORNO ACTIVO: MODO DEMO / PRUEBA Y ENSAYO</b> — Espacio seguro para simulaciones y ensayos sin afectar Producción.</div>', unsafe_allow_html=True)
+
+    # --- VISTA DEDICADA: ESPEJO OFICIAL Y TRANSPARENCIA (LEY 200-04) ---
+    if opcion_modulo == "Espejo Oficial y Transparencia (Ley 200-04)":
+        st.title("⚖️ BASA18 — Espejo Oficial y Auditoría de Transparencia (Ley 200-04)")
+        if PORTAL_TRANSPARENCIA_OK:
+            renderizar_modulo_transparencia()
+        else:
+            st.error("El archivo `portal_transparencia_oficial.py` aún contiene código HTML o falta su versión Python actualizada.")
+        return
 
     st.title("⚖️ BASA18 — Auditoría Forense de Nóminas, Presupuesto SIGEF y Control Interno RD")
     st.caption("Baldera Santos y Asociados, SRL (BASA) | Estándar NIA, ISSAI, Cámara de Cuentas (4-X1-01-002) y Contraloría (NOBACI ADC-3-005)")
@@ -737,6 +763,10 @@ def renderizar_aplicacion():
             res_p = validar_cumplimiento_portal_ley_200_04(url_t.strip())
             st.metric("Cumplimiento Portal", f"{res_p['puntaje_cumplimiento']}%")
             st.json(res_p)
+
+        if PORTAL_TRANSPARENCIA_OK:
+            st.markdown("---")
+            renderizar_modulo_transparencia()
 
     # --- PESTAÑA 7: IA DESARROLLADOR INTERNO Y PAPELERA RECUPERABLE ---
     with pestanas[6]:
