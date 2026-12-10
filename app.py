@@ -165,9 +165,11 @@ from auditoria_integral_ccrd_nobaci import (
 st.markdown("""
     <style>
     .stApp { background-color: #F4F6F9; color: #000000; }
-    .stAlert { border-radius: 8px; }
+    .stMarkdown, .stText, p, span, label, h1, h2, h3, h4, h5, h6 { color: #000000; }
+    .stAlert { border-radius: 8px; color: #000000; }
     .banner-prod { background-color: #E8F5E9; color: #000000; padding: 10px 15px; border-left: 5px solid #2E7D32; border-radius: 6px; margin-bottom: 10px; }
     .banner-demo { background-color: #FFF8E1; color: #000000; padding: 10px 15px; border-left: 5px solid #F57F17; border-radius: 6px; margin-bottom: 10px; }
+    .card-modulo { background-color: #FFFFFF; border: 1px solid #D0D7DE; border-radius: 8px; padding: 12px 16px; margin-bottom: 10px; color: #000000; }
     </style>
 """, unsafe_allow_html=True)
 
@@ -175,7 +177,10 @@ TIPOS_AUDITORIA_DISPONIBLES = [
     "Auditoría Forense Antifraude",
     "Auditoría Especial",
     "Auditoría Financiera y Presupuestaria",
+    "Auditoría de Gestión y Desempeño",
+    "Auditoría de Ejecución Físico-Financiera",
     "Auditoría de Cumplimiento Legal y Normativo",
+    "Auditoría de Calidad y Control Interno",
     "Auditoría Operativa y de Gestión",
     "Auditoría Tecnológica y de Sistemas (TI)",
 ]
@@ -209,6 +214,13 @@ AREAS_AUDITORIA_CATALOGO = {
         "procedimiento_online": "Cruce por rubro/objeto de gasto (apropiado, modificado, devengado) y evaluación de metas físicas/financieras.",
         "procedimiento_fisico": "Verificación de resoluciones de transferencia presupuestaria y soportes de devengado en archivo financiero."
     },
+    "Gestión, Ejecución y Calidad Institucional": {
+        "ref_pt": "PT-GES-01",
+        "proceso": "Planificación Estratégica/POA, Indicadores de Gestión, Metas Físicas y Aseguramiento de Calidad",
+        "normativa": "Ley 498-06, Ley 10-07, Ley 423-06, NOBACI, ISSAI / NIA / ISO 9001",
+        "procedimiento_online": "Evaluación de avance físico vs. financiero, cumplimiento de indicadores y trazabilidad documental.",
+        "procedimiento_fisico": "Verificación en sitio de obras/servicios entregados, actas de conformidad y expedientes de calidad."
+    },
     "Control de Activos Fijos e Inventario": {
         "ref_pt": "PT-ACT-01",
         "proceso": "Alta, Etiquetado, Asignación por Acta, Depreciación y Descargo de Bienes",
@@ -232,6 +244,36 @@ RUBROS_PRESUPUESTARIOS_BASE = [
     {"codigo_rubro": "2.4", "rubro": "Servicios Técnicos y Profesionales / Contrataciones Especiales", "aprobado": 0.0, "modificado": 0.0, "ejecutado": 0.0},
     {"codigo_rubro": "2.6", "rubro": "Transferencias Corrientes y Subsidios", "aprobado": 0.0, "modificado": 0.0, "ejecutado": 0.0},
     {"codigo_rubro": "2.7", "rubro": "Bienes Muebles, Inmuebles e Intangibles / Inversión", "aprobado": 0.0, "modificado": 0.0, "ejecutado": 0.0},
+]
+
+INDICADORES_GESTION_CALIDAD_BASE = [
+    {
+        "codigo_ind": "GES-01",
+        "dimension": "Auditoría de Gestión y Ejecución",
+        "indicador": "Avance de Ejecución Física vs. Ejecución Financiera",
+        "meta_pct": 100.0,
+        "avance_fisico_pct": 0.0,
+        "avance_financiero_pct": 0.0,
+        "evidencia_ref": "PT-GES-01 / Informe POA-SIGEF"
+    },
+    {
+        "codigo_ind": "CAL-01",
+        "dimension": "Auditoría de Calidad y Control Interno",
+        "indicador": "Completitud y Trazabilidad de Expedientes / Soportes SHA-256",
+        "meta_pct": 100.0,
+        "avance_fisico_pct": 0.0,
+        "avance_financiero_pct": 0.0,
+        "evidencia_ref": "PT-CAL-01 / Catálogo Evidencias"
+    },
+    {
+        "codigo_ind": "FIN-01",
+        "dimension": "Auditoría Financiera y Presupuestaria",
+        "indicador": "Conciliación Contable, Bancaria y Ejecución Presupuestaria (NICSP / Ley 423-06)",
+        "meta_pct": 100.0,
+        "avance_fisico_pct": 0.0,
+        "avance_financiero_pct": 0.0,
+        "evidencia_ref": "PT-FIN-01 / EERR y Auxiliares"
+    },
 ]
 
 BIBLIOTECA_LEGAL = {
@@ -529,7 +571,11 @@ def parsear_lineas_numericas_a_df(texto_extraido: str) -> pd.DataFrame:
 def auditar_ejecucion_por_rubro(df_rubros: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     """Analiza cada rubro o partida presupuestaria y genera alertas/hallazgos por rubro."""
     if df_rubros is None or df_rubros.empty:
-        return pd.DataFrame(columns=["codigo_rubro", "rubro", "aprobado", "modificado", "presupuesto_vigente", "ejecutado", "variacion_vs_vigente", "pct_ejecucion", "dictamen_rubro"]), []
+        return pd.DataFrame(columns=[
+            "codigo_rubro", "rubro", "aprobado", "modificado",
+            "presupuesto_vigente", "ejecutado", "variacion_vs_vigente",
+            "pct_ejecucion", "dictamen_rubro"
+        ]), []
 
     df_r = df_rubros.copy()
     for col in ["aprobado", "modificado", "ejecutado"]:
@@ -601,6 +647,70 @@ def auditar_ejecucion_por_rubro(df_rubros: pd.DataFrame) -> tuple[pd.DataFrame, 
     df_r["dictamen_rubro"] = dictamenes
     return df_r, hallazgos_rubro
 
+def auditar_gestion_y_calidad(df_ind: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
+    """Evalúa indicadores de auditoría de gestión, ejecución física vs. financiera y calidad."""
+    if df_ind is None or df_ind.empty:
+        return pd.DataFrame(columns=[
+            "codigo_ind", "dimension", "indicador", "meta_pct",
+            "avance_fisico_pct", "avance_financiero_pct", "brecha_fis_fin_pct",
+            "evidencia_ref", "dictamen_gestion_calidad"
+        ]), []
+
+    df_g = df_ind.copy()
+    for col in ["meta_pct", "avance_fisico_pct", "avance_financiero_pct"]:
+        if col not in df_g.columns:
+            df_g[col] = 0.0
+        df_g[col] = pd.to_numeric(
+            df_g[col].astype(str).str.replace(r"[^\d.\-]", "", regex=True).replace("", "0"),
+            errors="coerce"
+        ).fillna(0.0)
+
+    if "codigo_ind" not in df_g.columns:
+        df_g["codigo_ind"] = [f"IND-{i+1:02d}" for i in range(len(df_g))]
+    if "dimension" not in df_g.columns:
+        df_g["dimension"] = "Auditoría de Gestión y Calidad"
+    if "indicador" not in df_g.columns:
+        df_g["indicador"] = [f"Indicador {i+1}" for i in range(len(df_g))]
+    if "evidencia_ref" not in df_g.columns:
+        df_g["evidencia_ref"] = "PT-GES-CAL"
+
+    df_g["brecha_fis_fin_pct"] = (df_g["avance_financiero_pct"] - df_g["avance_fisico_pct"]).round(2)
+
+    hallazgos_gc = []
+    dictamenes = []
+    for idx, row in df_g.iterrows():
+        cod = str(row["codigo_ind"])
+        dim = str(row["dimension"])
+        ind = str(row["indicador"])
+        meta = float(row["meta_pct"])
+        fis = float(row["avance_fisico_pct"])
+        fin = float(row["avance_financiero_pct"])
+        brecha = float(row["brecha_fis_fin_pct"])
+        ev_ref = str(row["evidencia_ref"])
+
+        if fin > fis + 15.0 and fin > 0:
+            dictamenes.append("DESFASE FINANCIERO > FÍSICO")
+            hallazgos_gc.append({
+                "id": f"GC-{idx+1:02d}",
+                "area": "Gestión, Ejecución y Calidad Institucional",
+                "titulo": f"Desfase entre Avance Financiero ({fin}%) y Físico ({fis}%) en {cod}",
+                "empleado": ind,
+                "monto": 0.0,
+                "riesgo": "ALTO",
+                "condicion": f"En '{ind}' ({dim}), el avance financiero ({fin}%) supera en {brecha:.2f} puntos porcentuales al avance físico ({fis}%).",
+                "criterio": "Ley 10-07, Ley 423-06, NOBACI y normas de auditoría de gestión/ejecución ISSAI.",
+                "causa": "Pagos o compromisos registrados sin correspondencia proporcional con la entrega física o meta alcanzada.",
+                "responsabilidad": "Administrativa y de Gestión institucional.",
+                "ubicacion_evidencia": ev_ref
+            })
+        elif meta > 0 and fis < meta * 0.70 and (fis > 0 or fin > 0):
+            dictamenes.append("REZAGO DE GESTIÓN / CALIDAD")
+        else:
+            dictamenes.append("SEGUIMIENTO ACTIVO")
+
+    df_g["dictamen_gestion_calidad"] = dictamenes
+    return df_g, hallazgos_gc
+
 def localizar_y_extraer_portales_eerr_ia(entidad: str, url_objetivo: str, consulta_ia: str) -> dict:
     """Busca enlaces y extractos en portales/web y genera guía/análisis con IA para presupuestos y EERR."""
     hallazgos_web = []
@@ -628,7 +738,11 @@ def localizar_y_extraer_portales_eerr_ia(entidad: str, url_objetivo: str, consul
                 for txt_l, href_l in pares:
                     abs_u = urljoin(u_c, href_l)
                     comb = f"{txt_l} {abs_u}".lower()
-                    if any(k in comb for k in ["presupuesto", "ejecucion", "ejecución", "financiero", "eerr", "estado", "balance", "transparencia", "evaluacion", "evaluación", "digepres", ".pdf", ".xlsx", ".csv"]):
+                    if any(k in comb for k in [
+                        "presupuesto", "ejecucion", "ejecución", "financiero", "eerr",
+                        "estado", "balance", "transparencia", "evaluacion", "evaluación",
+                        "digepres", ".pdf", ".xlsx", ".csv"
+                    ]):
                         enlaces_encontrados.append({
                             "Fuente_Consultada": u_c,
                             "Titulo_Enlace": (txt_l or abs_u)[:120],
@@ -641,7 +755,6 @@ def localizar_y_extraer_portales_eerr_ia(entidad: str, url_objetivo: str, consul
         except Exception:
             continue
 
-    # Deduplicar enlaces
     vistos = set()
     enlaces_unicos = []
     for e in enlaces_encontrados:
@@ -728,7 +841,8 @@ def generar_excel_con_workbook(
     df_checklist: pd.DataFrame,
     hallazgos: list[dict],
     evidencias: list[dict],
-    df_rubros: pd.DataFrame | None = None
+    df_rubros: pd.DataFrame | None = None,
+    df_gestion_calidad: pd.DataFrame | None = None
 ) -> bytes:
     """Genera libro Excel (.xlsx) real utilizando openpyxl.workbook.Workbook."""
     wb = Workbook()
@@ -754,6 +868,14 @@ def generar_excel_con_workbook(
             ws_rub.append(["" if pd.isna(v) else str(v) for v in row.tolist()])
     else:
         ws_rub.append(["Sin rubros presupuestarios cargados"])
+
+    ws_gc = wb.create_sheet(title="Gestion_Ejecucion_Calidad")
+    if df_gestion_calidad is not None and not df_gestion_calidad.empty:
+        ws_gc.append(list(df_gestion_calidad.columns))
+        for _, row in df_gestion_calidad.iterrows():
+            ws_gc.append(["" if pd.isna(v) else str(v) for v in row.tolist()])
+    else:
+        ws_gc.append(["Sin indicadores de gestión/calidad cargados"])
 
     ws_prog = wb.create_sheet(title="Procesos_Programas_Proc")
     if df_programa is not None and not df_programa.empty:
@@ -799,7 +921,8 @@ def ejecutar_cruce_integral_100(
     ubicacion_fuente: str,
     hash_doc: str,
     areas_seleccionadas: list[str],
-    df_rubros_auditados: pd.DataFrame | None = None
+    df_rubros_auditados: pd.DataFrame | None = None,
+    df_gestion_calidad_auditado: pd.DataFrame | None = None
 ) -> dict:
     hallazgos_integrales = ejecutar_auditoria_forense_automatica(df_nomina, regimen, ubicacion_fuente)
     resumen_dominios = []
@@ -845,11 +968,24 @@ def ejecutar_cruce_integral_100(
 
     alertas_ppto = len([h for h in hallazgos_integrales if str(h.get("id", "")).startswith(("INT-PPTO", "RUB-"))])
     resumen_dominios.append({
-        "Dominio": "2. Ejecución Presupuestaria por Rubro (Ley 423-06 / DIGEPRES / SIGEF / NICSP)",
+        "Dominio": "2. Ejecución Presupuestaria por Rubro y Financiera (Ley 423-06 / DIGEPRES / NICSP)",
         "Registros Analizados": len(df_rubros_auditados) if (df_rubros_auditados is not None and not df_rubros_auditados.empty) else (len(df_presupuesto) if df_presupuesto is not None else 0),
         "Monto Base (RD$)": round(ejecutado_sigef or ppto_ajustado, 2),
         "Alertas / Hallazgos": alertas_ppto,
         "Dictamen": "ALERTA PRESUPUESTARIA" if alertas_ppto > 0 else "VALIDADO 100/100"
+    })
+
+    alertas_gc = 0
+    if df_gestion_calidad_auditado is not None and not df_gestion_calidad_auditado.empty:
+        _, h_gc = auditar_gestion_y_calidad(df_gestion_calidad_auditado)
+        hallazgos_integrales.extend(h_gc)
+        alertas_gc = len(h_gc)
+    resumen_dominios.append({
+        "Dominio": "3. Auditoría de Gestión, Ejecución Física y Calidad (POA / NOBACI / ISSAI)",
+        "Registros Analizados": len(df_gestion_calidad_auditado) if df_gestion_calidad_auditado is not None else 0,
+        "Monto Base (RD$)": 0.0,
+        "Alertas / Hallazgos": alertas_gc,
+        "Dictamen": "REVISAR DESFASES" if alertas_gc > 0 else "VALIDADO 100/100"
     })
 
     alertas_compras = 0
@@ -879,7 +1015,7 @@ def ejecutar_cruce_integral_100(
                         "ubicacion_evidencia": f"PT-COMP-01 / Fila {i_c+1}"
                     })
     resumen_dominios.append({
-        "Dominio": "3. Compras y Contrataciones (Ley 340-06 / Ley 47-25 / Ley 200-04)",
+        "Dominio": "4. Compras y Contrataciones (Ley 340-06 / Ley 47-25 / Ley 200-04)",
         "Registros Analizados": len(df_compras) if df_compras is not None else 0,
         "Monto Base (RD$)": round(monto_compras, 2),
         "Alertas / Hallazgos": alertas_compras,
@@ -913,7 +1049,7 @@ def ejecutar_cruce_integral_100(
                     "ubicacion_evidencia": f"PT-AT-01 / {ubicacion_fuente}"
                 })
     resumen_dominios.append({
-        "Dominio": "4. Control de Activos y Tesorería (Ley 10-07 / Ley 18-24)",
+        "Dominio": "5. Control de Activos y Tesorería (Ley 10-07 / Ley 18-24)",
         "Registros Analizados": len(df_activos_tesoreria) if df_activos_tesoreria is not None else 0,
         "Monto Base (RD$)": round(monto_at, 2),
         "Alertas / Hallazgos": alertas_at,
@@ -928,7 +1064,7 @@ def ejecutar_cruce_integral_100(
     ]
     puntaje_ti_legal = int((sum(1 for x in checks_ti_legal if x) / len(checks_ti_legal)) * 100)
     resumen_dominios.append({
-        "Dominio": "5. Tecnología (SHA-256 / TI) y Marco Legal (Leyes 10-07, 200-04, 18-24, 47-25)",
+        "Dominio": "6. Tecnología (SHA-256 / TI) y Marco Legal (Leyes 10-07, 200-04, 18-24, 47-25)",
         "Registros Analizados": len(checks_ti_legal),
         "Monto Base (RD$)": 0.0,
         "Alertas / Hallazgos": len(checks_ti_legal) - sum(1 for x in checks_ti_legal if x),
@@ -1265,9 +1401,9 @@ def renderizar_aplicacion():
         with st.expander("Autoguía Forense (Paso a Paso — Superior a TeamMate+)"):
             st.markdown(
                 "1. **Entidad y Período:** Seleccione institución/RNC y defina fechas exactas de inicio y fin.\n"
-                "2. **Tipos y Áreas:** Marque tipos de auditoría y áreas individuales (RR.HH., Pagos/Tesorería, Compras, Presupuesto, Activos, TI).\n"
+                "2. **Tipos y Áreas:** Marque tipos de auditoría y áreas individuales (RR.HH., Pagos/Tesorería, Compras, Presupuesto, Gestión/Calidad, Activos, TI).\n"
                 "3. **Ingesta Universal + Escaneo/OCR:** Suba PDF, Word, Excel, CSV o escaneos/fotos de documentos físicos, o consulte portales/Google con IA.\n"
-                "4. **Auditoría por Rubro y EERR:** Revise cada partida presupuestaria (`2.1` a `2.7`) y localice presupuestos/EERR publicados.\n"
+                "4. **Gestión, Calidad, Rubro y EERR:** Evalúe ejecución física/financiera, calidad documental, cada rubro (`2.1` a `2.7`) y EERR publicados.\n"
                 "5. **Carpetas SHA-256 y Exportación:** Guarde evidencias con hash SHA-256 y descargue Excel (`.xlsx`) y Word (`.docx`)."
             )
 
@@ -1279,7 +1415,7 @@ def renderizar_aplicacion():
                 st.rerun()
 
     if modo_entorno == "PRODUCCIÓN":
-        st.markdown('<div class="banner-prod"><b>ENTORNO ACTIVO: PRODUCCIÓN (100/100 REAL)</b> — Cero datos de demo, auditoría por rubro presupuestario, localización IA en portales/Google/EERR, carga de PDF/Word/Excel/Escaneo/Imagen con SHA-256 y exportación Excel/Word.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="banner-prod"><b>ENTORNO ACTIVO: PRODUCCIÓN (100/100 REAL)</b> — Cero datos de demo, auditoría de gestión/calidad/financiera/ejecución por rubro, localización IA en portales/Google/EERR, carga de PDF/Word/Excel/Escaneo/Imagen con SHA-256 y exportación Excel/Word.</div>', unsafe_allow_html=True)
     else:
         st.markdown('<div class="banner-demo"><b>ENTORNO ACTIVO: MODO DEMO / PRUEBA Y ENSAYO</b> — Espacio aislado para simulaciones.</div>', unsafe_allow_html=True)
 
@@ -1292,7 +1428,7 @@ def renderizar_aplicacion():
         return
 
     st.title("⚖️ BASA18 Enterprise — Auditoría Forense Integral (Online + Física / NIA / ISSAI / CGR / CCRD)")
-    st.caption("Baldera Santos y Asociados, SRL (BASA) | Auditoría por Rubro Presupuestario, IA en Portales/EERR, Escaneo/OCR/Digital, Carpetas SHA-256 y Excel/Word")
+    st.caption("Baldera Santos y Asociados, SRL (BASA) — Dirigido por Lic. Pedro Baldera, CPA | Gestión, Calidad, Financiera, Ejecución por Rubro, EERR, Escaneo/OCR, Carpetas SHA-256 y Excel/Word")
 
     autosave_previo = leer_json(rutas["autosave_sesion"], {})
 
@@ -1335,7 +1471,9 @@ def renderizar_aplicacion():
 
         st.markdown("##### Fraccionamiento Modular: Tipos de Auditoría y Modalidad (Online + Física)")
         tm1, tm2 = st.columns([2, 1])
-        tipos_default = autosave_previo.get("tipos_auditoria", ["Auditoría Forense Antifraude", "Auditoría Especial", "Auditoría de Cumplimiento Legal y Normativo"])
+        tipos_default = autosave_previo.get("tipos_auditoria", ["Auditoría Forense Antifraude", "Auditoría Especial", "Auditoría Financiera y Presupuestaria", "Auditoría de Gestión y Desempeño", "Auditoría de Calidad y Control Interno"])
+        if isinstance(tipos_default, str):
+            tipos_default = [t.strip() for t in tipos_default.split(",") if t.strip()]
         tipos_validos = [t for t in tipos_default if t in TIPOS_AUDITORIA_DISPONIBLES] or ["Auditoría Forense Antifraude"]
         tipos_auditoria = tm1.multiselect(
             "Seleccione uno o varios Tipos de Auditoría a ejecutar:",
@@ -1348,8 +1486,13 @@ def renderizar_aplicacion():
             index=0
         )
 
-        st.markdown("##### Selección Individual de Áreas a Auditar (Especial, Forense o Combinada)")
-        areas_previas = set(autosave_previo.get("areas_seleccionadas", list(AREAS_AUDITORIA_CATALOGO.keys())))
+        st.markdown("##### Selección Individual de Áreas a Auditar (Gestión, Calidad, Financiera, Ejecución, Forense o Combinada)")
+        areas_previas_raw = autosave_previo.get("areas_seleccionadas", list(AREAS_AUDITORIA_CATALOGO.keys()))
+        if isinstance(areas_previas_raw, str):
+            areas_previas = {a.strip() for a in areas_previas_raw.split(",") if a.strip()}
+        else:
+            areas_previas = set(areas_previas_raw)
+
         areas_seleccionadas = []
         cols_areas = st.columns(3)
         for idx_ar, nombre_area in enumerate(AREAS_AUDITORIA_CATALOGO.keys()):
@@ -1404,7 +1547,7 @@ def renderizar_aplicacion():
         "3. Checklist NOBACI Contraloría (ADC-3-005)",
         "4. Hallazgos, Banco CCRD/CGR y Seguimiento",
         "5. Histórico Multi-Año y Comparativo",
-        "6. Ejecución por Rubro, Portales IA y EERR",
+        "6. Gestión, Calidad, Rubro, Portales IA y EERR",
         "7. IA Forense, Desarrollador y Papelera",
         "8. Expedientes MAP, Muestreo 0-100% y Riesgo",
         "9. BASA V15 Internacional & API Render",
@@ -1512,6 +1655,7 @@ def renderizar_aplicacion():
 
         expediente_actual["hash_evidencia"] = hash_doc
         expediente_actual["ubicacion_evidencia"] = ubicacion_evidencia
+        escribir_json(rutas["autosave_sesion"], expediente_actual)
         st.session_state["df_nomina_actual"] = df
 
         if modo_entorno == "PRODUCCIÓN" and df.empty:
@@ -1658,7 +1802,7 @@ def renderizar_aplicacion():
             escribir_json(rutas["banco_hallazgos"], banco_hallazgos)
             st.success(f"{nuevos} hallazgo(s) guardados en el Banco Histórico.")
 
-        with st.expander("Agregar Hallazgo Manual (Online / Físico / Especial / Forense)"):
+        with st.expander("Agregar Hallazgo Manual (Online / Físico / Gestión / Calidad / Financiera / Forense)"):
             with st.form("form_hallazgo_manual"):
                 hm_area = st.selectbox("Área Auditada:", list(AREAS_AUDITORIA_CATALOGO.keys()))
                 hm_titulo = st.text_input("Título del Hallazgo:")
@@ -1723,12 +1867,31 @@ def renderizar_aplicacion():
         else:
             st.info("Sin auditorías históricas previas registradas para esta entidad en el entorno actual.")
 
-    # --- PESTAÑA 6: AUDITORÍA POR RUBRO, LOCALIZACIÓN IA EN PORTALES/GOOGLE Y EERR ---
+    # --- PESTAÑA 6: AUDITORÍA DE GESTIÓN, CALIDAD, EJECUCIÓN POR RUBRO, PORTALES IA Y EERR ---
     with pestanas[5]:
-        st.subheader("6. Auditoría por Rubro Presupuestario, Localización IA en Portales/Google y EERR Publicados")
+        st.subheader("6. Auditoría de Gestión, Calidad, Ejecución por Rubro, Portales IA y EERR Publicados")
         st.caption(f"Referencias oficiales: [{DIGEPRES_BASE_URL}]({DIGEPRES_BASE_URL}) | [{DIGEPRES_EVALUACIONES_URL}]({DIGEPRES_EVALUACIONES_URL})")
 
-        st.markdown("##### A. Auditoría por Rubro / Objeto de Gasto Presupuestario (Editable)")
+        st.markdown("##### A. Auditoría de Gestión, Ejecución Física vs. Financiera y Calidad")
+        if "df_gestion_calidad_actual" not in st.session_state:
+            st.session_state["df_gestion_calidad_actual"] = pd.DataFrame(INDICADORES_GESTION_CALIDAD_BASE)
+        df_gc_edit = st.data_editor(
+            st.session_state["df_gestion_calidad_actual"],
+            num_rows="dynamic",
+            use_container_width=True,
+            key="editor_gestion_calidad"
+        )
+        st.session_state["df_gestion_calidad_actual"] = df_gc_edit
+        df_gc_auditado, hallazgos_gc = auditar_gestion_y_calidad(df_gc_edit)
+        st.session_state["df_gestion_calidad_auditado"] = df_gc_auditado
+        st.dataframe(df_gc_auditado, use_container_width=True)
+        if hallazgos_gc and st.button("Incorporar Alertas de Gestión y Calidad a la Matriz (Pestaña 4)", key="btn_hall_gc"):
+            st.session_state["hallazgos_trabajo"].extend(hallazgos_gc)
+            st.success(f"Se incorporaron {len(hallazgos_gc)} alerta(s) de gestión y calidad.")
+            st.rerun()
+
+        st.markdown("---")
+        st.markdown("##### B. Auditoría por Rubro / Objeto de Gasto Presupuestario (Editable)")
         arch_rubros = st.file_uploader("Cargar Ejecución por Rubro desde Excel (.xlsx/.xls), CSV, PDF o Word (Opcional):", type=["xlsx", "xls", "csv", "pdf", "docx"], key="up_rubros_ppto")
         if "df_rubros_actual" not in st.session_state:
             st.session_state["df_rubros_actual"] = pd.DataFrame(RUBROS_PRESUPUESTARIOS_BASE)
@@ -1767,7 +1930,7 @@ def renderizar_aplicacion():
             st.rerun()
 
         st.markdown("---")
-        st.markdown("##### B. Localización con IA en Portales, Búsqueda Web / Google y Estados Financieros (EERR) Publicados")
+        st.markdown("##### C. Localización con IA en Portales, Búsqueda Web / Google y Estados Financieros (EERR) Publicados")
         col_ia_p1, col_ia_p2 = st.columns(2)
         url_portal_eerr = col_ia_p1.text_input("URL del Portal / Enlace Directo a Auditar:", value=portal_entidad_sel, key="url_portal_eerr_ia")
         instruccion_eerr = col_ia_p2.text_input(
@@ -1869,6 +2032,7 @@ def renderizar_aplicacion():
                 hash_doc=hash_doc,
                 areas_seleccionadas=areas_seleccionadas,
                 df_rubros_auditados=st.session_state.get("df_rubros_auditado"),
+                df_gestion_calidad_auditado=st.session_state.get("df_gestion_calidad_auditado"),
             )
             st.session_state["resultado_cruce_100"] = res_100
 
@@ -1890,27 +2054,37 @@ def renderizar_aplicacion():
         ruta_catalogo_ev = os.path.join(os.path.dirname(rutas["auditorias"]), "catalogo_evidencias_enlazadas.json")
         evidencias_actuales = leer_json(ruta_catalogo_ev, [])
 
-        excel_wb_bytes = generar_excel_con_workbook(
-            expediente=expediente_actual,
-            df_nomina=st.session_state["df_nomina_actual"],
-            df_programa=st.session_state.get("df_programa_actual", pd.DataFrame()),
-            df_checklist=st.session_state.get("df_checklist_actual", pd.DataFrame()),
-            hallazgos=st.session_state.get("hallazgos_trabajo", []),
-            evidencias=evidencias_actuales,
-            df_rubros=st.session_state.get("df_rubros_auditado"),
-        )
-        word_doc_bytes = generar_word_informe_forense(
-            expediente_actual,
-            st.session_state.get("df_programa_actual", pd.DataFrame()),
-            st.session_state.get("df_checklist_actual", pd.DataFrame()),
-            st.session_state.get("hallazgos_trabajo", []),
-            evaluar_calidad_auditoria(
+        try:
+            excel_wb_bytes = generar_excel_con_workbook(
+                expediente=expediente_actual,
+                df_nomina=st.session_state["df_nomina_actual"],
+                df_programa=st.session_state.get("df_programa_actual", pd.DataFrame()),
+                df_checklist=st.session_state.get("df_checklist_actual", pd.DataFrame()),
+                hallazgos=st.session_state.get("hallazgos_trabajo", []),
+                evidencias=evidencias_actuales,
+                df_rubros=st.session_state.get("df_rubros_auditado"),
+                df_gestion_calidad=st.session_state.get("df_gestion_calidad_auditado"),
+            )
+        except Exception as ex_xl:
+            st.error(f"Error al generar workbook Excel: {ex_xl}")
+            excel_wb_bytes = b""
+
+        try:
+            word_doc_bytes = generar_word_informe_forense(
                 expediente_actual,
                 st.session_state.get("df_programa_actual", pd.DataFrame()),
                 st.session_state.get("df_checklist_actual", pd.DataFrame()),
                 st.session_state.get("hallazgos_trabajo", []),
-            ),
-        )
+                evaluar_calidad_auditoria(
+                    expediente_actual,
+                    st.session_state.get("df_programa_actual", pd.DataFrame()),
+                    st.session_state.get("df_checklist_actual", pd.DataFrame()),
+                    st.session_state.get("hallazgos_trabajo", []),
+                ),
+            )
+        except Exception as ex_wd:
+            st.error(f"Error al generar informe Word: {ex_wd}")
+            word_doc_bytes = b""
 
         col_exp_a, col_exp_b = st.columns(2)
         col_exp_a.download_button(
@@ -1918,13 +2092,15 @@ def renderizar_aplicacion():
             data=excel_wb_bytes,
             file_name=f"Matriz_Auditoria_100_{sanitizar_nombre_carpeta(entidad)}_{fecha_desde}_{fecha_hasta}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary"
+            type="primary",
+            disabled=not bool(excel_wb_bytes)
         )
         col_exp_b.download_button(
             "Descargar Informe Forense Word (.docx)",
             data=word_doc_bytes,
             file_name=f"Informe_Forense_100_{sanitizar_nombre_carpeta(entidad)}_{fecha_desde}_{fecha_hasta}.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            disabled=not bool(word_doc_bytes)
         )
 
 if __name__ == "__main__":
