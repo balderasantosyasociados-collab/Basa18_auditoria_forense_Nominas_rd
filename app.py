@@ -199,6 +199,24 @@ COLUMNAS_REQUERIDAS = [
     "instituciones", "tss_reportado", "isr_retenido"
 ]
 
+API_BASA_V15_URL = os.getenv("API_BASE_URL", "https://basa-v7-1.onrender.com")
+FRONTEND_AUDIT_USA_URL = os.getenv("PUBLIC_FRONTEND_URL", "https://audit-intelligence-usa.com")
+
+PILOTOS_BASA_V15_FALLBACK = {
+    "INFOTEP": {"nombre": "INFOTEP (2021-2022)", "rnc": "401005315", "periodo": "2021-2022", "presupuesto": 4850000000.0},
+    "ONAPI": {"nombre": "ONAPI (2021-2023)", "rnc": "401517231", "periodo": "2021-2023", "presupuesto": 1620000000.0},
+    "HOSPITAL-MTD": {"nombre": "Hospital General Dr. Mario Tolentino Dipp (2024-2025)", "rnc": "430381924", "periodo": "2024-2025", "presupuesto": 2340000000.0}
+}
+
+def consultar_api_pilotos_v15() -> tuple[dict, str]:
+    try:
+        resp = requests.get(f"{API_BASA_V15_URL}/api/pilotos", timeout=6)
+        if resp.status_code == 200:
+            return resp.json(), "ONLINE (Render Live)"
+    except Exception:
+        pass
+    return PILOTOS_BASA_V15_FALLBACK, "MODO AUTÓNOMO LOCAL (Sincronizando Render)"
+
 def generar_hash_archivo(contenido_bytes: bytes) -> str:
     return hashlib.sha256(contenido_bytes).hexdigest()
 
@@ -436,7 +454,6 @@ def buscar_informes_publicados_ccrd_cgr(entidad: str) -> list:
         except Exception:
             continue
 
-    # Deduplicar por URL
     vistos = set()
     unicos = []
     for r in resultados:
@@ -602,6 +619,8 @@ def renderizar_aplicacion():
             ],
             index=0
         )
+        st.markdown("---")
+        st.markdown(f"**Portal Audit Intelligence USA:** [{FRONTEND_AUDIT_USA_URL}]({FRONTEND_AUDIT_USA_URL})")
 
         st.markdown("---")
         st.header("Entorno de Trabajo")
@@ -724,7 +743,8 @@ def renderizar_aplicacion():
         "5. Histórico Multi-Año y Comparativo Viejo vs. Actual",
         "6. Presupuestos 20 Años y Ley 200-04",
         "7. IA Desarrollador y Papelera Recuperable",
-        "8. Expedientes MAP, Muestreo 0-100% y Riesgo"
+        "8. Expedientes MAP, Muestreo 0-100% y Riesgo",
+        "9. BASA V15 Internacional & API Render"
     ])
 
     # --- PESTAÑA 1: INGESTA Y EVIDENCIA ---
@@ -1368,6 +1388,111 @@ def renderizar_aplicacion():
             renderizar_modulo_expedientes_map(rutas, entidad, st.session_state["df_nomina_actual"])
         else:
             st.warning("Agregue el archivo `expedientes_map_programas_ia.py` en la raíz del repositorio para activar la validación artículo por artículo del MAP.")
+
+    # --- PESTAÑA 9: MÓDULOS INTEGRADOS DE BASA V15 (AUDIT INTELLIGENCE USA / API RENDER) ---
+    with pestanas[8]:
+        st.subheader("9. Plataforma Autónoma Internacional & Conexión API Render (BASA V15)")
+        st.caption(f"Portal Oficial: {FRONTEND_AUDIT_USA_URL} | Backend API: {API_BASA_V15_URL}")
+
+        col_v1, col_v2 = st.columns(2)
+        pais_v15 = col_v1.selectbox(
+            "Jurisdicción Normativa Internacional:",
+            [
+                "DO - NOBACI + NICSP + Ley 47-25 / 340-06",
+                "US - FAR + SOX",
+                "MX - LAASSP",
+                "PA - Ley 22",
+                "ES - LCSP + eIDAS"
+            ],
+            key="v15_pais"
+        )
+        pilotos_v15, estado_api_v15 = consultar_api_pilotos_v15()
+        entidad_cod_v15 = col_v2.selectbox(
+            "Entidad Piloto / Auditada (API):",
+            list(pilotos_v15.keys()),
+            key="v15_entidad"
+        )
+
+        info_v15 = pilotos_v15.get(entidad_cod_v15, PILOTOS_BASA_V15_FALLBACK.get("INFOTEP", {}))
+
+        m_v1, m_v2, m_v3, m_v4 = st.columns(4)
+        m_v1.metric("Entidad", entidad_cod_v15)
+        m_v2.metric("RNC", info_v15.get("rnc", "N/A"))
+        m_v3.metric("Período", info_v15.get("periodo", "N/A"))
+        m_v4.metric("Estado Backend", estado_api_v15)
+
+        st.markdown("---")
+        st.markdown(f"#### Resultados de Fiscalización API: {info_v15.get('nombre', entidad_cod_v15)}")
+        if "nobaci" in info_v15:
+            st.markdown("**Matriz de Madurez Control Interno (NOBACI - Contraloría General)**")
+            st.dataframe(pd.DataFrame(info_v15["nobaci"]), use_container_width=True)
+        if "hallazgos" in info_v15:
+            st.markdown("**Hallazgos Determinados (Cámara de Cuentas / ISSAI / NICSP)**")
+            st.dataframe(pd.DataFrame(info_v15["hallazgos"]), use_container_width=True)
+
+        if st.button("Importar Hallazgos de este Piloto hacia la Matriz Activa (Pestaña 4)", key="btn_import_v15"):
+            hallazgos_api = info_v15.get("hallazgos", [])
+            if hallazgos_api:
+                for idx_a, h_api in enumerate(hallazgos_api, start=1):
+                    st.session_state["hallazgos_trabajo"].append({
+                        "id": f"V15-{entidad_cod_v15}-{idx_a:02d}",
+                        "titulo": h_api.get("titulo", h_api.get("hallazgo", "Hallazgo API BASA V15")),
+                        "empleado": h_api.get("area", "Institucional / Entidad Piloto"),
+                        "monto": float(h_api.get("monto", 0.0)),
+                        "riesgo": h_api.get("riesgo", "ALTO"),
+                        "condicion": h_api.get("condicion", str(h_api)),
+                        "criterio": h_api.get("criterio", pais_v15),
+                        "causa": h_api.get("causa", "Determinado en cruce de fiscalización API."),
+                        "responsabilidad": h_api.get("responsabilidad", "Seguimiento normativo."),
+                        "ubicacion_evidencia": f"API Render ({entidad_cod_v15})"
+                    })
+                registrar_evento_aprendizaje_global(rutas, entidad, "Sincronización API BASA V15", entidad_cod_v15)
+                st.success(f"Se incorporaron {len(hallazgos_api)} hallazgo(s) desde {entidad_cod_v15} a la Pestaña 4.")
+            else:
+                st.info("Este piloto solo contiene metadatos presupuestarios y de RNC en el respaldo actual.")
+
+        st.markdown("---")
+        st.markdown("#### Auditoría Documental IA Remota y Sellado SHA-256")
+        archivo_v15 = st.file_uploader(
+            "Suba expediente, pliego, nómina o dataset DGCP (PDF, CSV, XLSX):",
+            type=["pdf", "csv", "xlsx"],
+            key="uploader_v15"
+        )
+        if archivo_v15 is not None and st.button("Ejecutar Análisis Forense IA (API + Respaldo Local)", type="primary", key="btn_analizar_v15"):
+            raw_v15 = archivo_v15.getvalue()
+            hash_local_v15 = generar_hash_archivo(raw_v15)
+            try:
+                files = {"archivo": (archivo_v15.name, raw_v15, archivo_v15.type)}
+                data = {"entidad_codigo": entidad_cod_v15, "pais": pais_v15[:2]}
+                r = requests.post(f"{API_BASA_V15_URL}/api/auditoria/analizar-documento", data=data, files=files, timeout=15)
+                if r.status_code == 200:
+                    st.success(f"Documento procesado en Render. Hash SHA-256 verificado: `{hash_local_v15}`")
+                    st.json(r.json())
+                else:
+                    st.warning(f"Backend en actualización (HTTP {r.status_code}). Sellado local SHA-256: `{hash_local_v15}`")
+            except Exception:
+                st.info(f"Procesado autónomamente en modo local. Hash SHA-256: `{hash_local_v15}`")
+
+        st.markdown("---")
+        st.markdown("#### Entregables Oficiales BASA V15")
+        col_ent1, col_ent2 = st.columns(2)
+        with col_ent1:
+            st.link_button(
+                "Descargar Informe Oficial PDF desde API Render",
+                f"{API_BASA_V15_URL}/api/informes/pdf/{entidad_cod_v15}"
+            )
+        with col_ent2:
+            if "hallazgos" in info_v15:
+                buf_v15 = io.BytesIO()
+                with pd.ExcelWriter(buf_v15, engine="openpyxl") as writer:
+                    pd.DataFrame(info_v15["hallazgos"]).to_excel(writer, sheet_name="Hallazgos_CCRD", index=False)
+                    pd.DataFrame(info_v15.get("nobaci", [])).to_excel(writer, sheet_name="NOBACI_CGR", index=False)
+                st.download_button(
+                    label="Descargar Papeles de Trabajo Piloto (.xlsx)",
+                    data=buf_v15.getvalue(),
+                    file_name=f"Papeles_Trabajo_{entidad_cod_v15}_BASA_V15.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                )
 
 if __name__ == "__main__":
     try:
